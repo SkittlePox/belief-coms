@@ -1,4 +1,5 @@
-"""Tests for the e2e agents (agents/) and the population executor (training/agent_execution.py).
+"""Tests for the e2e agents and belief proposal network (agents/) and the population
+executor (training/agent_execution.py).
 
 Run with::
 
@@ -13,6 +14,7 @@ import numpy as np
 import pytest
 
 from agents.e2e_belief_agents import E2EBeliefAgentConfig
+from agents.e2e_belief_proposals import E2EBeliefProposalConfig
 from agents.e2e_utterance_agents import E2EUtteranceAgentConfig
 from training.agent_execution import execute_agents
 
@@ -94,3 +96,48 @@ def test_execute_agents_runs_each_agent_on_its_own_row(make):
         pi, value = agent.apply(jax.tree.map(lambda x: x[i], params), *(x[i] for x in inputs))
         np.testing.assert_allclose(values[i], value, rtol=1e-5)
         np.testing.assert_allclose(log_probs[i], pi.log_prob(actions[i]), rtol=1e-4)
+
+
+# --- Belief proposal network ---------------------------------------------------------------
+
+NUM_PROPOSALS = 4
+
+
+def _proposal_network(multiply_by_ego_belief):
+    return E2EBeliefProposalConfig(num_proposals=NUM_PROPOSALS, trunk_dims=(16,), multiply_by_ego_belief=multiply_by_ego_belief).build()
+
+
+@pytest.mark.parametrize("batch_shape", [(), (4,)], ids=["unbatched", "batched"])
+@pytest.mark.parametrize("multiply_by_ego_belief", [False, True])
+def test_proposals_are_k_beliefs_on_the_simplex(batch_shape, multiply_by_ego_belief):
+    init_key, input_key, sample_key = jax.random.split(jax.random.key(4), 3)
+    beliefs = _beliefs(input_key, batch_shape)
+    network = _proposal_network(multiply_by_ego_belief)
+    pi, value = network.apply(network.init(init_key, *beliefs), *beliefs)
+    proposals = pi.sample(seed=sample_key)
+
+    assert proposals.shape == (*batch_shape, NUM_PROPOSALS, BELIEF_DIM)
+    assert value.shape == batch_shape
+    np.testing.assert_allclose(proposals.sum(-1), 1.0, atol=1e-5)
+
+
+def test_proposals_are_distinct():
+    """Each of the K Dirichlets has its own logits, so their concentrations differ."""
+    init_key, input_key = jax.random.split(jax.random.key(5))
+    beliefs = _beliefs(input_key, ())
+    network = _proposal_network(multiply_by_ego_belief=False)
+    concentration = network.apply(network.init(init_key, *beliefs), *beliefs)[0].concentration  # [K, S]
+    assert not np.allclose(concentration[0], concentration[1:])
+
+
+def test_proposal_multiply_by_ego_belief_preserves_support():
+    """With the switch on, every proposal gets the 1e-4 floor concentration on states the
+    input ego_belief rules out; with it off, none do."""
+    init_key, input_key = jax.random.split(jax.random.key(6))
+    ego, other, second = _beliefs(input_key, (4,))
+    ego = ego.at[:, 0].set(0.0)
+    ego = ego / ego.sum(-1, keepdims=True)
+    for multiply, expect_floor in ((True, True), (False, False)):
+        network = _proposal_network(multiply)
+        concentration = network.apply(network.init(init_key, ego, other, second), ego, other, second)[0].concentration
+        assert np.allclose(concentration[..., 0], 1e-4) == expect_floor
