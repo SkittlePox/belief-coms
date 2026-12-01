@@ -62,10 +62,10 @@ BELIEF_STAGE = 1  # the listener emits a belief action, completing the round
 # (b_e, b̄_o), and predicts its partner's unobserved action from its estimates of the
 # partner's inputs, (b̄_o, b̿_e) -- which is why the env tracks b̿_e.
 #
-# step_env's estimate inputs use the same conventions as the state they overwrite:
-# *_other_belief_estimate_actions are subject-indexed (row i = the new estimate ABOUT agent
-# i, written by i's partner), *_second_order_ego_estimate_actions are by holder (row i =
-# agent i's new b̿_e). See step_env for which rows each stage reads.
+# step_env's action inputs are all by holder, matching get_obs: row i is what agent i
+# produced (its utterance, new b_e, new b̄_o of its partner, new b̿_e). step_env routes
+# each b̄_o into the subject-indexed store itself, via partner_agent. See step_env for which
+# rows each stage reads.
 
 @struct.dataclass
 class DialogState:
@@ -510,10 +510,11 @@ class StackedSignificationDecPOMDP:
             state: a StackedSignificationState.
             utterance_actions: [num_agents, utterance_action_dim], AGENT-indexed (row i is
                 agent i's utterance). Read on the utterance stage only.
-            speaker_other_belief_estimate_actions: [num_agents, S], SUBJECT-indexed (row i is
-                the estimate ABOUT agent i's belief state). Each speaker's new b̄_o: the belief
-                it thinks its listener will have after hearing its utterance, so the rows read
-                are the LISTENERS'. Read on the utterance stage only.
+            speaker_other_belief_estimate_actions: [num_agents, S], AGENT-indexed (row i is
+                agent i's new estimate of its partner, the same row get_obs hands it its
+                current one in). Each speaker's new b̄_o: the belief it thinks its listener
+                will have after hearing its utterance. Only the speakers' rows are read; each
+                is stored under its listener's subject row. Read on the utterance stage only.
             speaker_second_order_ego_estimate_actions: [num_agents, S], AGENT-indexed, like
                 the stored b̿_e (row i is held by and about agent i). Each speaker's new b̿_e:
                 what it thinks its listener will believe about the speaker after hearing the
@@ -521,10 +522,11 @@ class StackedSignificationDecPOMDP:
             listener_ego_belief_actions: [num_agents, S], AGENT-indexed (row i is agent i's proposed new
                 belief b_e after hearing the utterance, a distribution over its game's S world
                 states). Only the listeners' rows are read. Read on the belief stage only.
-            listener_other_belief_estimate_actions: [num_agents, S], SUBJECT-indexed (row i is the
-                estimate ABOUT agent i's belief state). Each listener's new b̄_o, its estimate
-                of its speaker's belief after hearing the utterance, so the rows read are the
-                SPEAKERS'. Read on the belief stage only.
+            listener_other_belief_estimate_actions: [num_agents, S], AGENT-indexed (row i is
+                agent i's new estimate of its partner). Each listener's new b̄_o, its estimate
+                of its speaker's belief after hearing the utterance. Only the listeners' rows
+                are read; each is stored under its speaker's subject row. Read on the belief
+                stage only.
             listener_second_order_ego_estimate_actions: [num_agents, S], AGENT-indexed, like the stored
                 b̿_e (row i is held by and about agent i). Each listener's new b̿_e: its
                 estimate of what its speaker now believes about the listener, after hearing
@@ -599,11 +601,15 @@ class StackedSignificationDecPOMDP:
         # (via state; get_obs routes each to the partner). Non-speakers' rows are NaN.
         utterances_to_deliver = jnp.where(speaks[:, None], utterance_actions, jnp.nan)
 
-        # Speaker's estimate of its listener after uttering. state.estimated_agent_belief_states
-        # is SUBJECT-indexed (row k = the estimate ABOUT agent k), and
-        # other_belief_estimate_actions shares that indexing, so the rows that change are the
-        # LISTENERS' and we write straight across.
-        estimated_beliefs = jnp.where(listens[:, None], other_belief_estimate_actions, state.estimated_agent_belief_states)
+        # Speaker's estimate of its listener after uttering. other_belief_estimate_actions is
+        # by holder (row i = agent i's estimate of its partner), but
+        # state.estimated_agent_belief_states is SUBJECT-indexed (row k = the estimate ABOUT
+        # agent k), so gather each row from k's partner. The rows that change are the
+        # LISTENERS', each taking its speaker's estimate.
+        partner_agent = state.game_roles.partner_agent
+        estimated_beliefs = jnp.where(
+            listens[:, None], other_belief_estimate_actions[partner_agent], state.estimated_agent_belief_states
+        )
 
         # Speaker's second-order estimate: what it thinks its listener now believes about it.
         # b̿_e is stored by holder (row i is held by and about agent i), so the rows that
@@ -665,12 +671,16 @@ class StackedSignificationDecPOMDP:
         # true belief becomes all-NaN (the tripwire).
         post_comm_true_beliefs = jnp.where(listens[:, None], ego_belief_actions, state.true_agent_belief_states)
 
-        # Listener's estimate of its speaker after listening. state.estimated_agent_belief_states
-        # is SUBJECT-indexed (row k = the estimate ABOUT agent k), and
-        # other_belief_estimate_actions shares that indexing, so the rows that change are the
-        # SPEAKERS' and we write straight across. (The listeners' rows, the speakers' estimates
-        # of them, were written on the utterance stage.)
-        post_comm_estimated_beliefs = jnp.where(speaks[:, None], other_belief_estimate_actions, state.estimated_agent_belief_states)
+        # Listener's estimate of its speaker after listening. other_belief_estimate_actions is
+        # by holder (row i = agent i's estimate of its partner), but
+        # state.estimated_agent_belief_states is SUBJECT-indexed (row k = the estimate ABOUT
+        # agent k), so gather each row from k's partner. The rows that change are the
+        # SPEAKERS', each taking its listener's estimate. (The listeners' rows, the speakers'
+        # estimates of them, were written on the utterance stage.)
+        partner_agent = state.game_roles.partner_agent
+        post_comm_estimated_beliefs = jnp.where(
+            speaks[:, None], other_belief_estimate_actions[partner_agent], state.estimated_agent_belief_states
+        )
 
         # Listener's second-order estimate: what it now thinks its speaker believes about it.
         # b̿_e is stored by holder (row i is held by and about agent i), so the rows that
@@ -1074,7 +1084,7 @@ if __name__ == "__main__":
     # (e.g. a one-hot) makes the next observation impossible, and the observation update
     # NaNs by design.
     valid_belief = jnp.tile(jnp.array([0.5, 0.25, 0.25, 0.0]), (10, 1))
-    # Post-utterance belief estimate, subject-indexed like the state field. Must be a
+    # Post-utterance belief estimate, by holder like every step_env action. Must be a
     # *valid* belief (full support over real states) because the act marginalizes the
     # partner's action through it; a one-hot on the padding state would make the
     # observation update degenerate. Skew the reset belief so it is distinct enough for
@@ -1133,11 +1143,13 @@ if __name__ == "__main__":
     assert jnp.all(us_second_order == s0.second_order_agent_belief_estimates), "second_order_estimates[i] is agent i's own row"
     print("ok: get_obs routes each sender the estimate of its receiver partner")
 
-    # Section 2b: the estimate is subject-indexed, so the LISTENERS' rows (role 1, the agents
-    # a speaker just re-estimated) take the supplied value; the speakers' rows (role 0)
-    # keep their prior estimate.
-    assert jnp.all(after_utt.estimated_agent_belief_states[role1] == other_est[role1])
+    # Section 2b: the estimate is supplied by holder and stored by subject, so the LISTENERS'
+    # rows (role 1, the agents a speaker just re-estimated) take their speaker's row of the
+    # supplied value; the speakers' rows (role 0) keep their prior estimate.
+    assert jnp.all(after_utt.estimated_agent_belief_states[role1] == other_est[partner][role1])
     assert jnp.all(after_utt.estimated_agent_belief_states[role0] == s0.estimated_agent_belief_states[role0])
+    # Round trip: each speaker gets back, in its own obs row, the estimate it supplied in its own row.
+    assert jnp.all(ou_estimated[role0] == other_est[role0])
     print("ok: utterance stage records the listener-subject (role 1) post-utterance estimate")
 
     # ...and each speaker's new b̿_e, stored by holder: the SPEAKERS' rows (role 0) take it,
@@ -1156,11 +1168,11 @@ if __name__ == "__main__":
     assert jnp.all(after_belief.true_agent_belief_states[role0] == s0.true_agent_belief_states[role0])
     print("ok: belief stage applies listeners' (role 1) listener_ego_belief_actions, speakers unchanged")
 
-    # ...and records each listener's estimate of its speaker: subject-indexed, so the
-    # SPEAKERS' rows (role 0) take listener_other_belief_estimate_actions, while the listeners' rows
-    # keep what the utterance stage wrote.
-    assert jnp.all(after_belief.estimated_agent_belief_states[role0] == speaker_est[role0])
-    assert jnp.all(after_belief.estimated_agent_belief_states[role1] == other_est[role1])
+    # ...and records each listener's estimate of its speaker: stored by subject, so the
+    # SPEAKERS' rows (role 0) take their listener's row of listener_other_belief_estimate_actions,
+    # while the listeners' rows keep what the utterance stage wrote.
+    assert jnp.all(after_belief.estimated_agent_belief_states[role0] == speaker_est[partner][role0])
+    assert jnp.all(after_belief.estimated_agent_belief_states[role1] == other_est[partner][role1])
     print("ok: belief stage records the speaker-subject (role 0) post-listening estimate")
 
     # ...and each listener's new b̿_e. b̿_e is stored by holder, so the LISTENERS' rows

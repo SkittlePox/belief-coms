@@ -110,13 +110,14 @@ def env_step(carry, _, env, render_utterance_fn, utterance_image_dim, inference)
     )
 
     # --- Belief estimates (step_env's b̄_o and b̿_e inputs) ---------------------
-    # SKELETON: the agents don't produce these yet, so pass the env's current estimates
-    # through unchanged. Shapes and plumbing are correct, but the estimates never move
-    # from communication; replace once we decide what produces them.
-    speaker_other_belief_estimate_actions = env_state.estimated_agent_belief_states
-    speaker_second_order_ego_estimate_actions = env_state.second_order_agent_belief_estimates
-    listener_other_belief_estimate_actions = env_state.estimated_agent_belief_states
-    listener_second_order_ego_estimate_actions = env_state.second_order_agent_belief_estimates
+    # SKELETON: the agents don't produce these yet, so hand back each agent's current
+    # estimates from its obs unchanged (step_env takes them by holder, like the obs). Shapes
+    # and plumbing are correct, but the estimates never move from communication; replace
+    # once we decide what produces them.
+    speaker_other_belief_estimate_actions = other_belief_estimates
+    speaker_second_order_ego_estimate_actions = second_order_ego_estimates
+    listener_other_belief_estimate_actions = other_belief_estimates
+    listener_second_order_ego_estimate_actions = second_order_ego_estimates
 
     # --- Step the environment one stage --------------------------------------
     env_state, next_obs, rewards, _, _ = env.step_env(

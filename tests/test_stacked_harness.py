@@ -53,9 +53,9 @@ def test_rollout_runs_and_keeps_beliefs_valid(estimate_mode):
 
 
 def test_belief_stage_records_listeners_estimates_of_speakers():
-    """The utterance stage writes the speakers' estimates of the listeners (the listeners'
-    subject rows); the belief stage writes the listeners' estimates of the speakers (the
-    speakers' subject rows) and the listeners' own b̿_e rows. Under a_to_b (one round per
+    """The utterance stage writes the speakers' estimates of the listeners (into the
+    listeners' subject rows); the belief stage writes the listeners' estimates of the speakers
+    (into the speakers' subject rows) and the listeners' own b̿_e rows. Under a_to_b (one round per
     block) that belief stage is the act, which runs on -- and reports -- the estimates as
     just written."""
     h = Harness.build(scheme="a_to_b")
@@ -75,12 +75,15 @@ def test_belief_stage_records_listeners_estimates_of_speakers():
         listener_second_order_ego_estimate_actions=listeners_second_order,
     )
 
+    # The estimates are supplied by holder and stored by subject, so each stored row comes
+    # from its partner's row of the supplied array.
+    partner = np.asarray(state.game_roles.partner_agent)
     after_utt, *_ = h.step(jax.random.key(1), state, actions)
-    np.testing.assert_array_equal(after_utt.estimated_agent_belief_states[listeners], about_listeners[listeners])
+    np.testing.assert_array_equal(after_utt.estimated_agent_belief_states[listeners], about_listeners[partner][listeners])
     np.testing.assert_array_equal(after_utt.estimated_agent_belief_states[speakers], state.estimated_agent_belief_states[speakers])
 
     after_belief, _, _, _, post_comm_estimated = h.step(jax.random.key(2), after_utt, actions)
-    expected = np.where(speakers[:, None], about_speakers, about_listeners)
+    expected = np.where(speakers[:, None], about_speakers[partner], about_listeners[partner])
     np.testing.assert_array_equal(post_comm_estimated, expected)
     assert int(after_belief.game_counters.underlying_env_timestep) == 1, "the belief stage acted"
 

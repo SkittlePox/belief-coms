@@ -25,17 +25,21 @@ inferential agents take shape.
 
 ## What `step_env` asks of the agents
 
-| Stage | Who | Argument | Meaning | Rows written | Produced by |
+| Stage | Who | Argument | Meaning | Rows read | Produced by |
 |---|---|---|---|---|---|
 | utterance | speaker | `utterance_actions` | the utterance | speakers' | utterance agent |
-| utterance | speaker | `speaker_other_belief_estimate_actions` | b̄_o: what it thinks the listener now believes | listeners' (subject-indexed) | passed through |
-| utterance | speaker | `speaker_second_order_ego_estimate_actions` | b̿_e: what it thinks the listener now believes about it | speakers' (by holder) | passed through |
+| utterance | speaker | `speaker_other_belief_estimate_actions` | b̄_o: what it thinks the listener now believes | speakers' | passed through |
+| utterance | speaker | `speaker_second_order_ego_estimate_actions` | b̿_e: what it thinks the listener now believes about it | speakers' | passed through |
 | belief | listener | `listener_ego_belief_actions` | b_e: its new belief | listeners' | belief agent |
-| belief | listener | `listener_other_belief_estimate_actions` | b̄_o: what it thinks the speaker believes | speakers' (subject-indexed) | passed through |
-| belief | listener | `listener_second_order_ego_estimate_actions` | b̿_e: what it thinks the speaker now believes about it | listeners' (by holder) | passed through |
+| belief | listener | `listener_other_belief_estimate_actions` | b̄_o: what it thinks the speaker believes | listeners' | passed through |
+| belief | listener | `listener_second_order_ego_estimate_actions` | b̿_e: what it thinks the speaker now believes about it | listeners' | passed through |
+
+Every argument is by holder, like `get_obs`: row i is what agent i produced, so an agent
+emits each quantity in the same row it observes it in. `step_env` stores b̄_o by subject
+internally and does that routing itself.
 
 The speaker's own b_e does not change from uttering. "Passed through" means
-`training/rollout.py` hands back the env's current values (a marked SKELETON block), so
+`training/rollout.py` hands back each agent's observed values (a marked SKELETON block), so
 communication never moves b̄_o or b̿_e. Observations at each act still update them.
 
 ## Open: what produces the new b̄_o and b̿_e?

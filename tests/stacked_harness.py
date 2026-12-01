@@ -48,11 +48,11 @@ class Actions(NamedTuple):
 
     # Utterance stage (the speakers'):
     utterances: chex.Array  # [num_agents, utterance_action_dim], AGENT-indexed
-    speaker_other_belief_estimate_actions: chex.Array  # [num_agents, S], SUBJECT-indexed (row i = estimate ABOUT agent i); speakers' b̄_o of listeners
+    speaker_other_belief_estimate_actions: chex.Array  # [num_agents, S], by holder (row i = agent i's estimate of its partner); speakers' b̄_o of listeners
     speaker_second_order_ego_estimate_actions: chex.Array  # [num_agents, S], by holder; speakers' new b̿_e
     # Belief stage (the listeners'):
     listener_ego_belief_actions: chex.Array  # [num_agents, S], AGENT-indexed (row i = agent i's new belief)
-    listener_other_belief_estimate_actions: chex.Array  # [num_agents, S], SUBJECT-indexed; listeners' b̄_o of speakers
+    listener_other_belief_estimate_actions: chex.Array  # [num_agents, S], by holder; listeners' b̄_o of speakers
     listener_second_order_ego_estimate_actions: chex.Array  # [num_agents, S], by holder; listeners' new b̿_e
 
 
@@ -138,7 +138,9 @@ class Harness:
 
     def actions(self, state: StackedSignificationState) -> Actions:
         """Sentinel utterances, passthrough beliefs, oracle/keep estimates for ``state``."""
-        estimates = state.true_agent_belief_states if self.estimate_mode == "oracle" else state.estimated_agent_belief_states
+        # By holder: row i is agent i's estimate of its partner, i.e. the store's partner row.
+        stored = state.true_agent_belief_states if self.estimate_mode == "oracle" else state.estimated_agent_belief_states
+        estimates = stored[state.game_roles.partner_agent]
         return Actions(
             utterances=sentinel_utterances(self.env.num_agents, self.env.utterance_action_dim),
             speaker_other_belief_estimate_actions=estimates,
