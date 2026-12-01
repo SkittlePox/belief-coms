@@ -55,12 +55,13 @@ def make_train(config: ExperimentConfig):
             # 1) Roll out: scan the model and the env for rollout_length stages. The final
             #    env_state/last_obs are threaded back into the carry so the rollout
             #    continues across iterations.
-            env_state, last_obs, _rollout_rng, trajectory = collect_rollout(
+            env_state, last_obs, _rollout_rng, trajectory, final_step = collect_rollout(
                 model, model_state, env, env_state, last_obs, rollout_rng, config.rollout_length
             )
 
-            # 2) Update: the model trains on the rollout however it likes.
-            model_state, metrics = model.update(update_rng, model_state, trajectory)
+            # 2) Update: the model trains on the rollout however it likes, with the next,
+            #    untaken step available for bootstrapping.
+            model_state, metrics = model.update(update_rng, model_state, trajectory, final_step)
 
             carry = (model_state, env_state, last_obs, iteration + 1)
             return carry, metrics

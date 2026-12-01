@@ -3,9 +3,16 @@
 Where the agents stand and what is still open.
 
 The training loop sees the agents only through the `CommunicationModel` protocol
-(`communication_model.py`). The current model, `E2ECommunicationModel`
-(`e2e/e2e_communication_model.py`), runs and trains the two e2e populations below. A
-different speaker/listener design is a new model, not a change to `training/`.
+(`communication_model.py`). Models are picked on the CLI from `ModelConfig` in
+`training/config.py`:
+- `model:e2e`: `E2ECommunicationModel` (`e2e/e2e_communication_model.py`) runs and trains
+  the two e2e populations below.
+- `model:static`: `StaticCommunicationModel` (`static/static_communication_model.py`)
+  never learns; a reference for checking the env, the loop and logging.
+
+A different speaker/listener design is a new model (a package here, added to
+`ModelConfig`), not a change to `training/`. `tests/test_communication_models.py` checks
+every model in the union against the protocol.
 
 ## Current agents
 

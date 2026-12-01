@@ -13,8 +13,8 @@ One training iteration, as the loop sees it::
     # rollout: num_steps times
     actions, record = model.act(rng, state, obs, stage)
     env_state, obs, reward, ... = env.step_env(rng, env_state, *actions)
-    # update: once, on the stacked Trajectory
-    state, metrics = model.update(rng, state, trajectory)
+    # update: once, on the stacked Trajectory and the step after it
+    state, metrics = model.update(rng, state, trajectory, final_step)
 """
 
 from __future__ import annotations
@@ -50,15 +50,28 @@ class Trajectory(NamedTuple):
     """A rollout, as handed to ``CommunicationModel.update``. Every leaf has a leading
     ``[num_steps]`` axis.
 
-    ``reward`` is the env's per-agent reward: real only on act steps and NaN otherwise (a
-    placeholder to be filled in once communication finishes). ``done`` marks steps that
-    crossed an episode boundary. ``record`` is the stack of what ``act`` returned.
+    ``acting`` marks, per step, the agents whose actions ``step_env`` read (the speakers on
+    an utterance stage, the listeners on a belief stage); every other row of that step's
+    actions was ignored, so it was not a decision. ``reward`` is the env's per-agent
+    reward: real only on act steps and NaN otherwise (a placeholder to be filled in once
+    communication finishes). ``done`` marks steps that crossed an episode boundary.
+    ``record`` is the stack of what ``act`` returned.
     """
 
     stage: jnp.ndarray  # [num_steps] UTTERANCE_STAGE / BELIEF_STAGE the step ran in
+    acting: jnp.ndarray  # [num_steps, num_agents] bool
     reward: jnp.ndarray  # [num_steps, num_agents]
     done: jnp.ndarray  # [num_steps] bool
     record: Record
+
+
+class FinalStep(NamedTuple):
+    """The step right after a rollout, which has not been taken: what a model needs to
+    bootstrap its values instead of treating the rollout's end as an episode's end."""
+
+    obs: Tuple[jnp.ndarray, ...]  # get_obs at that step, as ``act`` would receive it
+    stage: jnp.ndarray  # scalar UTTERANCE_STAGE / BELIEF_STAGE
+    acting: jnp.ndarray  # [num_agents] bool, as in Trajectory
 
 
 class CommunicationModel(Protocol):
@@ -83,6 +96,6 @@ class CommunicationModel(Protocol):
         """
         ...
 
-    def update(self, rng, state: ModelState, trajectory: Trajectory) -> Tuple[ModelState, Metrics]:
-        """Train on one rollout; returns the new state and scalar metrics."""
+    def update(self, rng, state: ModelState, trajectory: Trajectory, final_step: FinalStep) -> Tuple[ModelState, Metrics]:
+        """Train on one rollout; returns the new state and a dict of scalar metrics."""
         ...

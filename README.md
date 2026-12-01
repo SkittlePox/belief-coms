@@ -82,5 +82,4 @@ Other entry points follow the same pattern, e.g.:
 ```bash
 uv run python -m envs.guessing_game
 uv run python -m envs.env_assembly
-uv run python -m communication.stacked_signification_decpomdp
 ```

@@ -10,6 +10,9 @@ with the code that consumes it: domain configs in their domain modules,
 
 from __future__ import annotations
 import dataclasses
+from typing import Annotated, Union
+
+import tyro
 
 # Each domain's config type is owned by its library module (colocated with the code
 # it configures, so options and code can't drift); this module just assembles them
@@ -20,6 +23,17 @@ from communication.communication_scheme import CommunicationConfig
 from communication.game_role_assignment import AssignmentConfig, SimpleAssignmentConfig
 from communication.stacked_signification_decpomdp import EnvironmentConfig
 from agents.e2e.e2e_communication_model import E2ECommunicationModelConfig
+from agents.static.static_communication_model import StaticCommunicationModelConfig
+
+
+# Union over communication models (see agents.communication_model). Every member must expose
+# ``build(env) -> CommunicationModel``; tyro renders the union as CLI subcommands
+# (``model:e2e``, ``model:static``). To add a model: give it a package under agents/ with a
+# config like these, and add it here.
+ModelConfig = Union[
+    Annotated[E2ECommunicationModelConfig, tyro.conf.subcommand("e2e")],
+    Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")],
+]
 
 
 @dataclasses.dataclass
@@ -38,4 +52,4 @@ class ExperimentConfig:
     environment: EnvironmentConfig = dataclasses.field(default_factory=EnvironmentConfig)
     # The speaker/listener system: its networks, how they run and how they are trained.
     # See agents.communication_model.
-    model: E2ECommunicationModelConfig = dataclasses.field(default_factory=E2ECommunicationModelConfig)
+    model: ModelConfig = dataclasses.field(default_factory=E2ECommunicationModelConfig)

@@ -17,13 +17,22 @@ reward may arrive on a different step from its decision:
     one step later, so ``from_next_step`` shifts the reward (and the ``done`` flag) one step
     earlier onto the decision step before running the same GAE.
 
-``masked_gae`` runs one reverse scan over the full step axis but only *emits* an advantage
-(and advances its bootstrap value) on the ``active`` steps; on the others it passes the
-accumulator through untouched. That skipping is what makes "decide every other step"
-behave like a contiguous trajectory.
+``masked_gae`` runs one reverse scan over the full step axis but, for each agent, only
+*emits* an advantage (and advances its bootstrap value) on that agent's ``active`` steps;
+on the others it passes the agent's accumulator through untouched. That skipping is what
+makes "decide every other step" (or every few rounds, or only when listening) behave like
+a contiguous trajectory per agent.
 
-Advantages/targets are only meaningful on the active steps; elsewhere they are zero
+Advantages/targets are only meaningful where ``active``; elsewhere they are zero
 (advantage) / garbage (target) and MUST be masked out in the loss with the same mask.
+
+Rewards and ``done`` flags on an agent's inactive steps are ignored, so this is exact only
+when every reward and episode boundary lands on a step where the agent credited with it
+decides. That holds when one role speaks throughout an episode (e.g. ``a_to_b``). Where
+roles alternate within a block, a reward can land on the other role's step and is dropped
+for this agent; crediting it means accumulating rewards across inactive steps, which needs
+a number on every step (today non-act steps carry a NaN placeholder; B2 in
+``docs/codebase_overview.md``).
 """
 
 from __future__ import annotations
@@ -39,12 +48,15 @@ def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
         values:  ``[num_steps, num_agents]`` the network's value estimate per step.
         rewards: ``[num_steps, num_agents]`` reward credited to the network per step.
         dones:   ``[num_steps]`` episode-boundary flag (float 0/1) aligned to ``rewards``.
-        active:  ``[num_steps]`` bool -- steps the network actually decided on.
-        last_value: ``[num_agents]`` bootstrap value for the step after the rollout.
+        active:  ``[num_steps, num_agents]`` bool -- the (step, agent) pairs where the agent
+                 actually decided for this network.
+        last_value: ``[num_agents]`` each agent's value at its next decision after the
+                 rollout (0 treats the rollout's end as the episode's end).
 
-    On an inactive step the carry (running gae + next bootstrap value) is passed through
-    unchanged and a zero advantage is emitted, so consecutive active steps compose as one
-    trajectory. Returns ``(advantages, targets)``, each ``[num_steps, num_agents]``.
+    Where inactive, the agent's carry (running gae + next bootstrap value) is passed through
+    unchanged and a zero advantage is emitted, so each agent's consecutive decisions
+    compose as one trajectory. Returns ``(advantages, targets)``, each
+    ``[num_steps, num_agents]``.
     """
 
     def _step(carry, transition):
@@ -53,7 +65,7 @@ def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
         cont = 1.0 - done  # stop bootstrapping across an episode boundary
         delta = reward + gamma * next_value * cont - value
         new_gae = delta + gamma * gae_lambda * cont * gae
-        # Only advance the accumulator / bootstrap value on this network's own steps.
+        # Only advance each agent's accumulator / bootstrap value on its own decisions.
         gae = jnp.where(act, new_gae, gae)
         next_value = jnp.where(act, value, next_value)
         advantage = jnp.where(act, new_gae, 0.0)

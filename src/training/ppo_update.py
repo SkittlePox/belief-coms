@@ -10,19 +10,19 @@ Independence & vmap
 Every agent has its own parameter set (leading ``[num_agents]`` axis on the batched
 ``TrainState``), and IPPO trains each on its own trajectory column. So the per-agent loss +
 gradient step (``_update_one_agent``) is written for a single agent and ``vmap``-ed over the
-``num_agents`` axis; agent quantities sit on axis 1 of the ``[num_steps, num_agents, ...]``
-rollout arrays (mapped with ``in_axes=1``), while the per-step ``stage_mask`` has no agent
-axis (``in_axes=None``).
+``num_agents`` axis; agent quantities, including the decision mask, sit on axis 1 of the
+``[num_steps, num_agents, ...]`` rollout arrays (mapped with ``in_axes=1``).
 
-Staged masking
---------------
-The env alternates utterance/belief stages and a population only decides on its own
-stage. We recompute the policy on EVERY stored step (cheap, and keeps shapes uniform) but
-the loss is a **masked mean** over just the population's own stages -- the same mask used
-to build its advantages. Off-stage entries of the stored data are not guaranteed finite
-(off-stage targets are garbage; see training.advantages), so the loss ``nan_to_num``s the
-recompute inputs first: a NaN in a masked-out term still poisons gradients
-(``0 * NaN = NaN``), so it must never enter the graph, not merely be zeroed after the fact.
+Decision masking
+----------------
+An agent decides for a population only on some steps: its own stage, and only when the env
+reads its row (e.g. only listeners decide on a belief stage; see ``Trajectory.acting``).
+We recompute the policy on EVERY stored step (cheap, and keeps shapes uniform) but the loss
+is a **masked mean** over just the agent's decisions -- the same mask used to build its
+advantages. Entries off the mask are not guaranteed finite (their targets are garbage; see
+training.advantages), so the loss ``nan_to_num``s the recompute inputs first: a NaN in a
+masked-out term still poisons gradients (``0 * NaN = NaN``), so it must never enter the
+graph, not merely be zeroed after the fact.
 
 The recompute runs ``train_states.apply_fn`` on the stored inputs, so the stored
 log-probs must come from that same forward pass for the PPO ratio to be consistent.
@@ -51,20 +51,19 @@ class PPOConfig:
     # (rollout_length must be divisible by num_minibatches)
 
 
-def _ppo_loss(params, apply_fn, net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask, clip_eps, vf_coef, ent_coef):
+def _ppo_loss(params, apply_fn, net_inputs, actions, old_log_probs, old_values, advantages, targets, decision_mask, clip_eps, vf_coef, ent_coef):
     """Masked clipped-PPO loss for ONE agent over its rollout column.
 
     All per-step arrays have leading ``[num_steps]``. ``net_inputs`` is the tuple of
-    positional inputs this population's network consumes.
-    ``stage_mask`` is the boolean per-step mask of this population's own stages. Returns
+    positional inputs this population's network consumes. ``decision_mask`` is the
+    boolean per-step mask of this agent's decisions for the population. Returns
     ``(loss, aux_metrics)``.
     """
-    # Sanitize everything derived from off-stage steps (all masked out below): the stored
-    # recompute inputs / old stats are not guaranteed finite there, and neither is
-    # `targets` (off-stage targets are garbage; see training.advantages). A
-    # NaN anywhere poisons the gradient even when its step is masked (0 * NaN = NaN), so it
-    # must never enter the graph. On-stage steps are finite, so this is a no-op where it
-    # matters.
+    # Sanitize everything derived from steps off the mask (all masked out below): the
+    # stored recompute inputs / old stats are not guaranteed finite there, and neither is
+    # `targets` (their targets are garbage; see training.advantages). A NaN anywhere
+    # poisons the gradient even when its step is masked (0 * NaN = NaN), so it must never
+    # enter the graph. Decisions are finite, so this is a no-op where it matters.
     net_inputs = jax.tree.map(jnp.nan_to_num, net_inputs)
     actions = jnp.nan_to_num(actions)
     old_log_probs = jnp.nan_to_num(old_log_probs)
@@ -76,13 +75,15 @@ def _ppo_loss(params, apply_fn, net_inputs, actions, old_log_probs, old_values, 
     new_log_probs = pi.log_prob(actions)  # [num_steps]
     entropy = pi.entropy()  # [num_steps]
 
-    mask = stage_mask.astype(jnp.float32)  # [num_steps]
-    normalizer = jnp.maximum(mask.sum(), 1.0)  # this population always has >=1 own stage
+    mask = decision_mask.astype(jnp.float32)  # [num_steps]
+    # An agent can have no decisions in a minibatch (e.g. a pure speaker, for the belief
+    # population); its masked means are then 0, not 0/0.
+    normalizer = jnp.maximum(mask.sum(), 1.0)
 
     def masked_mean(x):
         return (x * mask).sum() / normalizer
 
-    # Normalize advantages over this population's own steps only (off-stage advantages are
+    # Normalize advantages over this agent's decisions only (the others' advantages are
     # zero and must not skew the statistics).
     adv_mean = masked_mean(advantages)
     adv_var = masked_mean((advantages - adv_mean) ** 2)
@@ -118,31 +119,35 @@ def _ppo_loss(params, apply_fn, net_inputs, actions, old_log_probs, old_values, 
     return total_loss, aux
 
 
-def _update_one_agent(train_state, net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask, clip_eps, vf_coef, ent_coef):
+def _update_one_agent(train_state, net_inputs, actions, old_log_probs, old_values, advantages, targets, decision_mask, clip_eps, vf_coef, ent_coef):
     """One agent's value-and-grad + optimizer step; ``vmap``-ed over agents by the caller."""
 
     def loss_fn(params):
         return _ppo_loss(
             params, train_state.apply_fn, net_inputs, actions, old_log_probs,
-            old_values, advantages, targets, stage_mask, clip_eps, vf_coef, ent_coef,
+            old_values, advantages, targets, decision_mask, clip_eps, vf_coef, ent_coef,
         )
 
     (_, aux), grads = jax.value_and_grad(loss_fn, has_aux=True)(train_state.params)
     return train_state.apply_gradients(grads=grads), aux
 
 
-# Map the single-agent update over the num_agents axis. Agent-indexed arrays (including
-# every array in the net_inputs tuple) are on axis 1 of the [num_steps, num_agents, ...]
-# rollout; the train state batches on axis 0; the per-step stage mask and the scalar
+# Map the single-agent update over the num_agents axis. Agent-indexed arrays (every array
+# in the net_inputs tuple, and the decision mask) are on axis 1 of the
+# [num_steps, num_agents, ...] rollout; the train state batches on axis 0; the scalar
 # coefficients are shared (None).
 _update_all_agents = jax.vmap(
     _update_one_agent,
-    in_axes=(0, 1, 1, 1, 1, 1, 1, None, None, None, None),
+    in_axes=(0, 1, 1, 1, 1, 1, 1, 1, None, None, None),
 )
 
 
-def update_population(rng, train_states, net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask, config: PPOConfig):
+def update_population(rng, train_states, net_inputs, actions, old_log_probs, old_values, advantages, targets, decision_mask, config: PPOConfig):
     """Run ``config.update_epochs`` minibatched gradient steps for one population.
+
+    ``decision_mask`` is ``[num_steps, num_agents]`` bool: the steps on which each agent
+    decided for this population. Every other array is as stored in the rollout, with
+    leading ``[num_steps, num_agents]``.
 
     Each epoch reshuffles the step axis and splits it into ``config.num_minibatches``
     minibatches, taking one gradient step per minibatch (the standard PPO inner loop). The
@@ -150,7 +155,7 @@ def update_population(rng, train_states, net_inputs, actions, old_log_probs, old
     each still trains on its own column. Returns ``(train_states, metrics)`` with metrics
     averaged over agents, minibatches, and epochs.
     """
-    num_steps = stage_mask.shape[0]
+    num_steps = decision_mask.shape[0]
     assert num_steps % config.num_minibatches == 0, (
         f"rollout_length ({num_steps}) must be divisible by num_minibatches "
         f"({config.num_minibatches})"
@@ -159,9 +164,8 @@ def update_population(rng, train_states, net_inputs, actions, old_log_probs, old
 
     # Everything with a step axis, bundled so one permutation/reshape hits all of it in
     # lockstep (keeping each step's mask aligned with its data). Step axis is axis 0 for
-    # every leaf: agent-indexed arrays are [num_steps, num_agents, ...]; stage_mask is
-    # [num_steps] (no agent axis).
-    data = (net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask)
+    # every leaf: all are [num_steps, num_agents, ...].
+    data = (net_inputs, actions, old_log_probs, old_values, advantages, targets, decision_mask)
 
     def _epoch(train_states, epoch_rng):
         perm = jax.random.permutation(epoch_rng, num_steps)

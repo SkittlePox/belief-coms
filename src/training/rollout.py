@@ -13,7 +13,7 @@ from functools import partial
 
 import jax
 
-from agents.communication_model import CommunicationModel, Trajectory
+from agents.communication_model import CommunicationModel, FinalStep, Trajectory
 
 
 def env_step(carry, _, env, model: CommunicationModel):
@@ -26,9 +26,11 @@ def env_step(carry, _, env, model: CommunicationModel):
     model_state, env_state, last_obs, rng = carry
     rng, act_rng, step_rng = jax.random.split(rng, 3)
 
-    # The stage THIS action is taken in (before the env advances it), and the episode we
-    # are in (to detect a boundary crossing after the step, for the GAE ``done`` flag).
+    # The stage THIS action is taken in and the agents whose actions it reads (before the
+    # env advances), and the episode we are in (to detect a boundary crossing after the
+    # step, for the GAE ``done`` flag).
     stage = env_state.dialog.communicative_round_stage
+    acting = env.acting_agents(env_state)
     episode_index_before = env_state.game_counters.episode_index
 
     actions, record = model.act(act_rng, model_state, last_obs, stage)
@@ -41,17 +43,19 @@ def env_step(carry, _, env, model: CommunicationModel):
     done = env_state.game_counters.episode_index != episode_index_before
 
     carry = (model_state, env_state, next_obs, rng)
-    return carry, Trajectory(stage=stage, reward=rewards, done=done, record=record)
+    return carry, Trajectory(stage=stage, acting=acting, reward=rewards, done=done, record=record)
 
 
 def collect_rollout(model: CommunicationModel, model_state, env, env_state, last_obs, rng, num_steps):
     """Scan ``env_step`` ``num_steps`` times, threading the env state forward.
 
-    Returns ``(env_state, last_obs, rng, trajectory)`` where ``trajectory`` is a
-    ``Trajectory`` whose leaves carry a leading ``[num_steps]`` axis, and the first three
-    are the post-rollout carry to fold back into the training loop.
+    Returns ``(env_state, last_obs, rng, trajectory, final_step)``: the first three are the
+    post-rollout carry to fold back into the training loop, ``trajectory`` is a
+    ``Trajectory`` whose leaves carry a leading ``[num_steps]`` axis, and ``final_step``
+    describes the next, untaken step, for bootstrapping.
     """
     step_fn = partial(env_step, env=env, model=model)
     init_carry = (model_state, env_state, last_obs, rng)
     (_model_state, env_state, last_obs, rng), trajectory = jax.lax.scan(step_fn, init_carry, xs=None, length=num_steps)
-    return env_state, last_obs, rng, trajectory
+    final_step = FinalStep(obs=last_obs, stage=env_state.dialog.communicative_round_stage, acting=env.acting_agents(env_state))
+    return env_state, last_obs, rng, trajectory, final_step

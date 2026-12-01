@@ -12,21 +12,22 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (174: 119 belief-function, 7 stacked env, 30 Q policies, 3 GAE, 15 agents).
-  Nothing covers the rollout or the PPO update.
+- Tests pass (205: 119 belief-function, 10 stacked env, 7 stacked harness, 30 Q policies,
+  5 GAE, 27 agents, 7 communication-model contract). The contract tests check that every model's rollout
+  and update run, not that PPO learns.
 - Training **runs end to end but does not train**: belief log-probs are `+inf` (B1), env
-  beliefs go NaN after a few acts (B5), multi-round schemes lose their learning signal
-  (B2), and the loss masks credit agents for discarded actions (B3).
+  beliefs go NaN after a few acts (B5), and multi-round schemes lose their learning signal
+  (B2).
 - The env takes communication updates to every belief level, but the e2e agents only
-  produce utterances and the listener's b_e; the rollout passes the four b̄_o / b̿_e inputs
-  through unchanged. What should produce them is open in
+  produce utterances and the listener's b_e; the e2e model passes the four b̄_o / b̿_e
+  inputs through unchanged. What should produce them is open in
   [src/agents/NOTES.md](../src/agents/NOTES.md).
 - The only environment is the guessing game, a weak test of communication (D4).
 
 ### Suggested order
 
-1. Trimming: T5, T6, T9–T11.
-2. B1–B3 and B5, plus a smoke test of `make_train` that asserts finite metrics. B1 and B5
+1. Trimming: T6, T9–T11.
+2. B1, B2 and B5, plus a smoke test of `make_train` that asserts finite metrics. B1 and B5
    share a root cause in the belief action, so settle D3 first.
 3. Agent outputs for the new estimate inputs ([src/agents/NOTES.md](../src/agents/NOTES.md)).
 4. wandb logging (G5).
@@ -62,9 +63,19 @@ IDs so they can be referenced in discussion; delete them when resolved.
 The loop ([train.py](../src/training/train.py), [rollout.py](../src/training/rollout.py))
 knows only the env and the `CommunicationModel` protocol
 ([communication_model.py](../src/agents/communication_model.py)): `init`, `act` (returns
-`step_env`'s six actions plus a record) and `update`. The current model is
-[e2e_communication_model.py](../src/agents/e2e/e2e_communication_model.py), which trains its two
-populations with the GAE and PPO helpers in `advantages.py` and `ppo_update.py`.
+`step_env`'s six actions plus a record) and `update` (given the `Trajectory`, with
+per-agent `acting` masks, and the untaken `FinalStep` for bootstrapping). `ModelConfig` in
+[config.py](../src/training/config.py) is the union of models, selected on the CLI as
+`model:e2e` or `model:static`:
+
+- [e2e](../src/agents/e2e/e2e_communication_model.py) trains its two populations with the
+  GAE and PPO helpers in `advantages.py` and `ppo_update.py`.
+- [static](../src/agents/static/static_communication_model.py) never learns: fixed
+  utterances, beliefs handed back unchanged. A reference for checking the env, the loop
+  and logging.
+
+[test_communication_models.py](../tests/test_communication_models.py) runs the protocol
+contract against every model in the union.
 
 **B1. Belief log-prob is `+inf`, so belief PPO is NaN from iteration 0.** The guessing-game
 prior has zero mass on the done state. With `multiply_by_ego_belief` on (the default), the
@@ -77,17 +88,19 @@ B5. Fix options are D3.
 belief stages carry a NaN reward placeholder that is never filled in. In `masked_gae`
 ([advantages.py](../src/training/advantages.py)) the NaN propagates backward to almost
 every decision step of both populations, and `_ppo_loss` then `nan_to_num`s those
-advantages to 0. Single-round schemes are unaffected.
+advantages to 0. Single-round schemes are unaffected. The placeholder also blocks a
+related fix: GAE is masked per agent, and ignores rewards and episode boundaries on an
+agent's non-decision steps. That is exact when one role speaks throughout an episode (e.g.
+`a_to_b`), but where roles alternate within a block, a reward landing on the other role's
+step is dropped. Crediting it means accumulating rewards across non-decision steps, which
+needs a number on every step.
 
-**B3. Loss masks are per-step, not per-agent.** `stage_mask` has no agent axis
-([ppo_update.py](../src/training/ppo_update.py)). In `a_to_b`, role-1 agents' utterances are
-discarded by the env but still PPO-trained against the shared reward; likewise role-0
-agents' belief actions. The e2e model's `E2ERecord` needs per-agent speaks/listens masks, recorded per step
-(they vary per episode under `simple_assignment_fn`).
-
-**B4. Truncation treated as termination.** Bootstrap values default to 0 at the end of each
-rollout window, but the env continues across windows. Fix: run each critic on the final
-carried obs.
+**B4. Truncation is still treated as termination for some agents.** The e2e model
+bootstraps an agent from its value on the `FinalStep` if it decides there; every other
+agent bootstraps from 0. With the rollout's end on an utterance stage, for example, the
+listeners' next decision is never observed, so the belief population always bootstraps
+from 0. A full fix needs the value at each agent's next decision, which may be a stage or
+more past the rollout.
 
 **B6 (unconfirmed). Utterance PPO ratios drift fast.** In a short smoke run,
 `utterance_clip_frac` is ~0.68 from the first iteration and `utterance_approx_kl` reaches ~4
@@ -108,8 +121,7 @@ vmap the partner population index-aligned instead of gathering the real partner 
 `launch.py` calls `train(rng)` without `jax.jit`.
 
 **Minor.** `inspect_rollout`'s `--num-steps` flag counts stages and could become
-`--rollout-length`. Its per-agent printing reads the e2e model's record, so it is specific
-to that model.
+`--rollout-length`.
 
 ---
 
@@ -158,10 +170,6 @@ observations or drop the functions.
 **D5. Terminated games keep communicating.** A game in the guessing game's absorbing done
 state keeps running comm rounds until the episode horizon. Rewards are 0 there, but those
 stages still enter training as data.
-
-**T5. Self-tests in `__main__`.** The stacked env ends in ~250 lines of `__main__` checks
-plus `a_to_b_thrice_example`, overlapping `tests/`. Move what isn't covered into `tests/`
-and delete the rest.
 
 **T6. Dead state and arguments.** `global_rng_key` is written at reset and never read;
 `get_obs(key, ...)` never uses `key`.

@@ -5,14 +5,15 @@ Builds the env and a freshly initialized (untrained) communication model exactly
 scan ``collect_rollout`` runs -- additionally keeping the env state after each step so
 the world/belief bookkeeping can be read alongside each ``Trajectory`` step.
 
-The per-agent printing reads the e2e model's record (``E2ERecord``), so it is specific to
-that model.
+Works with any communication model: besides the env's bookkeeping, it prints each
+agent's row of whatever the model recorded (``act``'s record), field by field.
 
 Accepts the same experiment flags as ``training.launch``. Run from ``src/``:
     uv run python -m training.inspect_rollout --num-steps 16 \\
         --communication.scheme a_to_b \\
         role-assignment:fixed-pairs-assignment-config \\
-        --role-assignment.num-agents 4 --role-assignment.underlying-env-steps-per-episode 3
+        --role-assignment.num-agents 4 --role-assignment.underlying-env-steps-per-episode 3 \\
+        model:static
 """
 
 from __future__ import annotations
@@ -98,7 +99,34 @@ def print_initial_state(state):
               f"estimate about agent {_vec(state.estimated_agent_belief_states[agent])}")
 
 
-def print_step(t, prev, tr, post, max_utterance_dims):
+def _record_entries(record, name=""):
+    """``(name, leaf)`` for every array in a record pytree, named by NamedTuple fields,
+    dict keys and tuple indices (e.g. ``utterance_inputs[0]``)."""
+    if hasattr(record, "_fields"):
+        for field, value in zip(record._fields, record):
+            yield from _record_entries(value, f"{name}.{field}" if name else field)
+    elif isinstance(record, dict):
+        for key, value in record.items():
+            yield from _record_entries(value, f"{name}.{key}" if name else str(key))
+    elif isinstance(record, (tuple, list)):
+        for i, value in enumerate(record):
+            yield from _record_entries(value, f"{name}[{i}]")
+    else:
+        yield name or "record", record
+
+
+def _fmt_row(row, max_dims) -> str:
+    """One agent's row of a record array: scalars and vectors in full (vectors truncated
+    to ``max_dims``), anything larger as a shape and sum."""
+    row = np.asarray(row)
+    if row.ndim == 0:
+        return f"{row:.3f}" if row.dtype.kind in "fc" else str(row)
+    if row.ndim == 1:
+        return _vec(row, max_dims)
+    return f"<{'x'.join(map(str, row.shape))} array, sum {row.sum():.1f}>"
+
+
+def print_step(t, prev, tr, post, max_vector_dims):
     """Print step t: ``prev`` is the state it acted from, ``post`` the state after it."""
     on_utterance_stage = int(tr.stage) == UTTERANCE_STAGE
     stage_name = "UTTERANCE" if on_utterance_stage else "BELIEF"
@@ -121,19 +149,13 @@ def print_step(t, prev, tr, post, max_utterance_dims):
         speaks = bool(who_speaks[role])
         listens = bool(who_speaks[1 - role])
         tag = "+".join(x for x, on in (("speaks", speaks), ("listens", listens)) if on) or "idle"
+        acting = "acting" if bool(tr.acting[agent]) else "not acting"
         print(f"  agent {agent} (game {int(roles.agent_game_assignment[agent])}, role {role}, "
-              f"partner {int(roles.partner_agent[agent])}, {tag})")
-        rec = tr.record
-        inputs = rec.utterance_inputs if on_utterance_stage else rec.belief_inputs
-        print(f"      in : b_e {_vec(inputs[0][agent])}   b̄_o {_vec(inputs[1][agent])}   b̿_e {_vec(inputs[2][agent])}")
+              f"partner {int(roles.partner_agent[agent])}, {tag}, {acting})")
+        for name, leaf in _record_entries(tr.record):
+            print(f"      record {name}: {_fmt_row(leaf[agent], max_vector_dims)}")
         if on_utterance_stage:
-            print(f"      out: utterance {_vec(rec.utterance_action[agent], max_utterance_dims)}   "
-                  f"log_prob {rec.utterance_log_prob[agent]:.3f}   value {rec.utterance_value[agent]:.3f}")
-            print(f"      stored utterance (delivered) {_vec(post.agent_utterance_actions_unrendered[agent], max_utterance_dims)}")
-        else:
-            print(f"      in : utterance image sum {inputs[3][agent].sum():.1f}")
-            print(f"      out: belief action {_vec(rec.belief_action[agent])}   "
-                  f"log_prob {rec.belief_log_prob[agent]:.3f}   value {rec.belief_value[agent]:.3f}")
+            print(f"      stored utterance (delivered) {_vec(post.agent_utterance_actions_unrendered[agent], max_vector_dims)}")
         print(f"      env: action {int(post.last_agent_actions[agent])}   obs {int(post.last_agent_observations[agent])}   "
               f"reward {tr.reward[agent]:.3f}")
         print(f"      post: true belief {_vec(post.true_agent_belief_states[agent])}   "
@@ -147,20 +169,20 @@ def print_step(t, prev, tr, post, max_utterance_dims):
 def main(
     experiment_config: Annotated[ExperimentConfig, tyro.conf.arg(name="")],
     num_steps: int = 16,
-    max_utterance_dims: int = 6,
+    max_vector_dims: int = 6,
 ):
     """Print a stage-by-stage trace of one rollout.
 
     Args:
         num_steps: Number of env stages (step_env calls) to roll out.
-        max_utterance_dims: Utterance vectors are truncated to this many dims when printed.
+        max_vector_dims: Vectors (e.g. utterances) are truncated to this many dims when printed.
     """
     initial_state, trajectory, env_states = run_rollout(experiment_config, num_steps)
     print_initial_state(initial_state)
     prev = initial_state
     for t in range(num_steps):
         post = _at(env_states, t)
-        print_step(t, prev, _at(trajectory, t), post, max_utterance_dims)
+        print_step(t, prev, _at(trajectory, t), post, max_vector_dims)
         prev = post
 
 
