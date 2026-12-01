@@ -1,10 +1,9 @@
-"""PPO loss + gradient step for the two agent populations.
+"""PPO loss + gradient steps for one agent population.
 
-Consumes a rollout's ``Transition`` batch (``training.rollout``) and its per-population
-advantages/targets (``training.advantages``), and returns updated train states plus
-metrics. The two populations (belief/listener, utterance/speaker) are trained
-independently -- each with its own params, optimizer, and critic -- so the machinery here
-is written once and applied to each.
+A library for ``CommunicationModel.update`` implementations: a model calls
+``update_population`` once per network it trains with PPO, passing that network's rollout
+data and its advantages/targets (``training.advantages``). Each population has its own
+params, optimizer and critic, so populations are trained independently.
 
 Independence & vmap
 -------------------
@@ -12,24 +11,21 @@ Every agent has its own parameter set (leading ``[num_agents]`` axis on the batc
 ``TrainState``), and IPPO trains each on its own trajectory column. So the per-agent loss +
 gradient step (``_update_one_agent``) is written for a single agent and ``vmap``-ed over the
 ``num_agents`` axis; agent quantities sit on axis 1 of the ``[num_steps, num_agents, ...]``
-rollout arrays (mapped with ``in_axes=1``), while the per-step ``stage`` mask has no agent
+rollout arrays (mapped with ``in_axes=1``), while the per-step ``stage_mask`` has no agent
 axis (``in_axes=None``).
 
 Staged masking
 --------------
-The env alternates utterance/belief stages and each population only decides on its own
+The env alternates utterance/belief stages and a population only decides on its own
 stage. We recompute the policy on EVERY stored step (cheap, and keeps shapes uniform) but
-the loss is a **masked mean** over just this population's stages -- the same
-``UTTERANCE_STAGE``/``BELIEF_STAGE`` split used to build the advantages. Off-stage entries
-of the stored transitions are not guaranteed finite (off-stage targets are garbage; see
-training.advantages), so the loss ``nan_to_num``s the recompute inputs first: a NaN in a
-masked-out term still poisons gradients (``0 * NaN = NaN``), so it must never enter the
-graph, not merely be zeroed after the fact.
+the loss is a **masked mean** over just the population's own stages -- the same mask used
+to build its advantages. Off-stage entries of the stored data are not guaranteed finite
+(off-stage targets are garbage; see training.advantages), so the loss ``nan_to_num``s the
+recompute inputs first: a NaN in a masked-out term still poisons gradients
+(``0 * NaN = NaN``), so it must never enter the graph, not merely be zeroed after the fact.
 
-Recompute uses the agent's own e2e network forward pass (not any ToM search) regardless of how
-the rollout was collected: the rollout stores each action's log-prob under that same network
-policy, so the PPO ratio is consistent. That is also why this module never needs the
-inference config.
+The recompute runs ``train_states.apply_fn`` on the stored inputs, so the stored
+log-probs must come from that same forward pass for the PPO ratio to be consistent.
 """
 
 from __future__ import annotations
@@ -39,15 +35,12 @@ import dataclasses
 import jax
 import jax.numpy as jnp
 
-from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
-
 
 @dataclasses.dataclass(frozen=True)
 class PPOConfig:
-    """PPO hyperparameters, shared by both populations.
+    """PPO hyperparameters.
 
-    Grouped as a sub-config (like the agent/optimizer/inference configs) rather than loose
-    top-level fields. No ``build()``: it is pure data read straight by ``ppo_update``.
+    No ``build()``: it is pure data read straight by ``update_population``.
     """
 
     clip_eps: float = 0.2  # PPO surrogate + value clip range
@@ -62,7 +55,7 @@ def _ppo_loss(params, apply_fn, net_inputs, actions, old_log_probs, old_values, 
     """Masked clipped-PPO loss for ONE agent over its rollout column.
 
     All per-step arrays have leading ``[num_steps]``. ``net_inputs`` is the tuple of
-    positional inputs this population's network consumes (see ``rollout.Transition``).
+    positional inputs this population's network consumes.
     ``stage_mask`` is the boolean per-step mask of this population's own stages. Returns
     ``(loss, aux_metrics)``.
     """
@@ -148,7 +141,7 @@ _update_all_agents = jax.vmap(
 )
 
 
-def _update_population(rng, train_states, net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask, config: PPOConfig):
+def update_population(rng, train_states, net_inputs, actions, old_log_probs, old_values, advantages, targets, stage_mask, config: PPOConfig):
     """Run ``config.update_epochs`` minibatched gradient steps for one population.
 
     Each epoch reshuffles the step axis and splits it into ``config.num_minibatches``
@@ -195,48 +188,3 @@ def _update_population(rng, train_states, net_inputs, actions, old_log_probs, ol
     train_states, metrics = jax.lax.scan(_epoch, train_states, jax.random.split(rng, config.update_epochs))
     # metrics leaves now carry a leading update_epochs axis; average over epochs too.
     return train_states, jax.tree.map(jnp.mean, metrics)
-
-
-def ppo_update(rng, belief_train_states, utterance_train_states, transitions, advantages, config: PPOConfig):
-    """Update both populations from one rollout; returns the new train states + metrics.
-
-    ``transitions`` is the rollout ``Transition`` batch (leading ``[num_steps]`` axis) and
-    ``advantages`` is the ``AdvantageOutputs`` from ``compute_advantages``. ``rng`` seeds the
-    per-epoch minibatch shuffles (split once per population). Metrics are returned under
-    ``belief_*`` / ``utterance_*`` prefixes.
-    """
-    utterance_rng, belief_rng = jax.random.split(rng)
-    is_utterance_step = transitions.stage == UTTERANCE_STAGE
-    is_belief_step = transitions.stage == BELIEF_STAGE
-
-    utterance_train_states, utterance_metrics = _update_population(
-        utterance_rng,
-        utterance_train_states,
-        transitions.utterance_inputs,
-        transitions.utterance_action,
-        transitions.utterance_log_prob,
-        transitions.utterance_value,
-        advantages.utterance_advantages,
-        advantages.utterance_targets,
-        is_utterance_step,
-        config,
-    )
-
-    belief_train_states, belief_metrics = _update_population(
-        belief_rng,
-        belief_train_states,
-        transitions.belief_inputs,
-        transitions.belief_action,
-        transitions.belief_log_prob,
-        transitions.belief_value,
-        advantages.belief_advantages,
-        advantages.belief_targets,
-        is_belief_step,
-        config,
-    )
-
-    metrics = {
-        **{f"utterance_{k}": v for k, v in utterance_metrics.items()},
-        **{f"belief_{k}": v for k, v in belief_metrics.items()},
-    }
-    return belief_train_states, utterance_train_states, metrics

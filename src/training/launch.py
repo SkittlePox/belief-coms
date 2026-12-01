@@ -11,11 +11,11 @@ import dataclasses
 import tyro
 import jax
 from training.config import ExperimentConfig
-from training.ippo import make_train
+from training.train import make_train
 
 
 # WandbConfig lives here, not in config.py: only main() consumes it (wandb.init), so
-# it's a launcher concern rather than part of the launch<->ippo shared contract.
+# it's a launcher concern rather than part of the launch<->train shared contract.
 @dataclasses.dataclass(frozen=True)
 class WandbConfig:
     """wandb config"""
@@ -32,8 +32,8 @@ _DEFAULT_WANDB_CONFIG = WandbConfig()
 
 def main(
     # name="" drops only the top-level `experiment-config.` prefix while keeping the
-    # meaningful sub-config prefixes (e.g. --belief-agents.trunk-dims vs
-    # --utterance-agents.trunk-dims), which disambiguates fields that share a leaf name
+    # meaningful sub-config prefixes (e.g. --model.belief-agents.trunk-dims vs
+    # --model.utterance-agents.trunk-dims), which disambiguates fields that share a leaf name
     # across sub-configs. (OmitArgPrefixes flattened everything and collided on trunk_dims.)
     experiment_config: Annotated[ExperimentConfig, tyro.conf.arg(name="")],
     wandb_config: Annotated[WandbConfig, tyro.conf.arg(name="wandb")] = _DEFAULT_WANDB_CONFIG,

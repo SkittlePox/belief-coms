@@ -1,13 +1,13 @@
 """Running an agent population for one environment step.
 
 A population is a batched ``TrainState``: one shared ``apply_fn`` and params whose leaves
-carry a leading ``[num_agents]`` axis (see ``ippo._batched_train_states``). Running it
+carry a leading ``[num_agents]`` axis (see ``e2e_communication_model._batched_train_states``). Running it
 means each agent's network on its own row of the inputs, sampling an action, and returning
 the per-agent ``(actions, log_probs, values)``.
 
 ``AgentInferenceConfig`` picks how each population runs: e2e (each agent's own network,
 ``execute_agents`` below) or ToM (reasoning through the partner population's model; the
-skeletons in ``agents.inference_agents``).
+skeletons in ``agents.e2e.inference_agents``).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import dataclasses
 
 import jax
 
-from agents.inference_agents import execute_tom_belief_agents, execute_tom_utterance_agents
+from agents.e2e.inference_agents import execute_tom_belief_agents, execute_tom_utterance_agents
 
 
 def execute_agents(rng, train_states, *inputs):

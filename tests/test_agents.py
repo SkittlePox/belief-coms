@@ -1,5 +1,5 @@
 """Tests for the e2e agents and belief proposal network (agents/) and the population
-executor (training/agent_execution.py).
+executor (agents/e2e/agent_execution.py).
 
 Run with::
 
@@ -13,10 +13,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from agents.e2e_belief_agents import E2EBeliefAgentConfig
-from agents.e2e_belief_proposals import E2EBeliefProposalConfig
-from agents.e2e_utterance_agents import E2EUtteranceAgentConfig
-from training.agent_execution import execute_agents
+from agents.e2e.e2e_belief_agents import E2EBeliefAgentConfig
+from agents.e2e.e2e_belief_proposals import E2EBeliefProposalConfig
+from agents.e2e.e2e_utterance_agents import E2EUtteranceAgentConfig
+from agents.e2e.agent_execution import execute_agents
 
 BELIEF_DIM = 5
 UTTERANCE_ACTION_DIM = 12

@@ -1,6 +1,6 @@
 # Codebase overview & open work
 
-What's broken, missing or fat in `src/`, package by package. Revised 2026-11-25. Items have
+What's broken, missing or fat in `src/`, package by package. Revised 2026-12-01. Items have
 IDs so they can be referenced in discussion; delete them when resolved.
 
 - **B** — bugs (confirmed by running code unless noted)
@@ -12,7 +12,7 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (168: 119 belief-function, 7 stacked env, 30 Q policies, 3 GAE, 9 agents).
+- Tests pass (174: 119 belief-function, 7 stacked env, 30 Q policies, 3 GAE, 15 agents).
   Nothing covers the rollout or the PPO update.
 - Training **runs end to end but does not train**: belief log-probs are `+inf` (B1), env
   beliefs go NaN after a few acts (B5), multi-round schemes lose their learning signal
@@ -25,7 +25,7 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ### Suggested order
 
-1. Trimming: T1, T5, T6, T9–T11.
+1. Trimming: T5, T6, T9–T11.
 2. B1–B3 and B5, plus a smoke test of `make_train` that asserts finite metrics. B1 and B5
    share a root cause in the belief action, so settle D3 first.
 3. Agent outputs for the new estimate inputs ([src/agents/NOTES.md](../src/agents/NOTES.md)).
@@ -59,6 +59,13 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## `training`
 
+The loop ([train.py](../src/training/train.py), [rollout.py](../src/training/rollout.py))
+knows only the env and the `CommunicationModel` protocol
+([communication_model.py](../src/agents/communication_model.py)): `init`, `act` (returns
+`step_env`'s six actions plus a record) and `update`. The current model is
+[e2e_communication_model.py](../src/agents/e2e/e2e_communication_model.py), which trains its two
+populations with the GAE and PPO helpers in `advantages.py` and `ppo_update.py`.
+
 **B1. Belief log-prob is `+inf`, so belief PPO is NaN from iteration 0.** The guessing-game
 prior has zero mass on the done state. With `multiply_by_ego_belief` on (the default), the
 e2e belief agent's logits are `log b + log L`, so `log b = -inf` there, the Dirichlet
@@ -67,7 +74,7 @@ concentration is `1e-4`, sampled coordinates come out as exactly `0.0`, and `log
 B5. Fix options are D3.
 
 **B2. Multi-round schemes have no learning signal.** In e.g. `a_to_b_thrice`, non-final
-belief stages carry a NaN reward placeholder that is never filled in. In `_masked_gae`
+belief stages carry a NaN reward placeholder that is never filled in. In `masked_gae`
 ([advantages.py](../src/training/advantages.py)) the NaN propagates backward to almost
 every decision step of both populations, and `_ppo_loss` then `nan_to_num`s those
 advantages to 0. Single-round schemes are unaffected.
@@ -75,7 +82,7 @@ advantages to 0. Single-round schemes are unaffected.
 **B3. Loss masks are per-step, not per-agent.** `stage_mask` has no agent axis
 ([ppo_update.py](../src/training/ppo_update.py)). In `a_to_b`, role-1 agents' utterances are
 discarded by the env but still PPO-trained against the shared reward; likewise role-0
-agents' belief actions. `Transition` needs per-agent speaks/listens masks, recorded per step
+agents' belief actions. The e2e model's `E2ERecord` needs per-agent speaks/listens masks, recorded per step
 (they vary per episode under `simple_assignment_fn`).
 
 **B4. Truncation treated as termination.** Bootstrap values default to 0 at the end of each
@@ -89,7 +96,7 @@ stored and recomputed log-prob. Check that the ratio is exactly 1 on the first m
 the first epoch.
 
 **G4. ToM executors are placeholders.** `execute_tom_*` in
-[inference_agents.py](../src/agents/inference_agents.py) behave like the e2e agents, and they
+[inference_agents.py](../src/agents/e2e/inference_agents.py) behave like the e2e agents, and they
 vmap the partner population index-aligned instead of gathering the real partner via
 `game_roles.partner_agent`.
 
@@ -97,15 +104,12 @@ vmap the partner population index-aligned instead of gathering the real partner 
 `launch.py` discards what `train()` returns. Simplest option: a `jax.debug.callback` in
 `_update_step` that calls `wandb.log`.
 
-**T1. `run_debug` inside `train`.** Pushes random inputs through every agent, prints, and
-saves two PNGs into the CWD on every `train` call, and is why `train` can't be jitted (T2).
-Delete it or move it to a standalone script.
+**T2. `train` is not jitted.** It traces end to end (`jax.eval_shape` passes), but
+`launch.py` calls `train(rng)` without `jax.jit`.
 
-**T2. `train` is not jitted.** Follows from T1.
-
-**Minor.** Two comments in `_update_step` ([ippo.py](../src/training/ippo.py)) still say
-`num_steps` where they mean `rollout_length`; `inspect_rollout`'s `--num-steps` flag also
-counts stages and could become `--rollout-length`.
+**Minor.** `inspect_rollout`'s `--num-steps` flag counts stages and could become
+`--rollout-length`. Its per-agent printing reads the e2e model's record, so it is specific
+to that model.
 
 ---
 
@@ -210,4 +214,4 @@ docstring reference in `flexible_env.py` remains.
 **Minor.** `utterance_rendering` clips indices to `image_dim` rather than `image_dim - 1`
 (harmless: out-of-bounds scatters are dropped), its brush is an asymmetric 2×2, and its
 `__main__` writes `test_renders.png` to the CWD. `visualization.py` is used only by
-`run_debug` (T1).
+`E2ECommunicationModel.debug_samples`, which nothing calls.

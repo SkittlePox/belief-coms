@@ -2,7 +2,7 @@
 
 One network maps the speaker's beliefs straight to its utterance. Run alone
 (``--inference.mode e2e``) that is the whole agent. It is also the basis of inferential
-communication: the ToM executors in ``agents.inference_agents`` use this network as the
+communication: the ToM executors in ``agents.e2e.inference_agents`` use this network as the
 speaker's own proposal policy and as the listener's model of its speaker. Names may change as
 the inferential agents take shape.
 """

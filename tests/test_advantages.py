@@ -1,4 +1,4 @@
-"""Tests for training/advantages.py (staged GAE).
+"""Tests for the staged GAE (training/advantages.py), as the e2e communication model uses it.
 
 Run with::
 
@@ -16,7 +16,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
-from training.advantages import compute_advantages
+from agents.communication_model import Trajectory
+from agents.e2e.e2e_communication_model import compute_advantages
 
 GAMMA = 0.9
 LAM = 0.8
@@ -38,13 +39,9 @@ def _vanilla_gae(values, rewards, dones, last_value, gamma, lam):
 
 
 def _make_transitions(stage, reward, done, belief_value, utterance_value):
-    return types.SimpleNamespace(
-        stage=jnp.asarray(stage),
-        reward=jnp.asarray(reward),
-        done=jnp.asarray(done),
-        belief_value=jnp.asarray(belief_value),
-        utterance_value=jnp.asarray(utterance_value),
-    )
+    # The record holds only the fields compute_advantages reads.
+    record = types.SimpleNamespace(belief_value=jnp.asarray(belief_value), utterance_value=jnp.asarray(utterance_value))
+    return Trajectory(stage=jnp.asarray(stage), reward=jnp.asarray(reward), done=jnp.asarray(done), record=record)
 
 
 def _oracle(stage, reward, done, belief_value, utterance_value):

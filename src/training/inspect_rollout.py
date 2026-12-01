@@ -1,9 +1,12 @@
 """Rollout inspector: scan ``rollout.env_step`` on the stacked env and print every stage.
 
-Builds the env and freshly initialized (untrained) agent populations exactly as
-``ippo.make_train`` does, then scans ``env_step`` for ``num_steps`` stages -- the same
+Builds the env and a freshly initialized (untrained) communication model exactly as
+``train.make_train`` does, then scans ``env_step`` for ``num_steps`` stages -- the same
 scan ``collect_rollout`` runs -- additionally keeping the env state after each step so
-the world/belief bookkeeping can be read alongside each ``Transition``.
+the world/belief bookkeeping can be read alongside each ``Trajectory`` step.
+
+The per-agent printing reads the e2e model's record (``E2ERecord``), so it is specific to
+that model.
 
 Accepts the same experiment flags as ``training.launch``. Run from ``src/``:
     uv run python -m training.inspect_rollout --num-steps 16 \\
@@ -22,47 +25,41 @@ import tyro
 
 from communication.stacked_signification_decpomdp import UTTERANCE_STAGE
 from training.config import ExperimentConfig
-from training.ippo import build_env, initialize_agents, make_render_utterance_fn
+from training.train import build_env
 from training.rollout import env_step
 
 
 def run_rollout(config: ExperimentConfig, num_steps: int):
-    """Build env + agents from ``config`` and scan ``env_step`` ``num_steps`` times.
+    """Build env + model from ``config`` and scan ``env_step`` ``num_steps`` times.
 
-    Returns ``(initial_env_state, transitions, env_states)``: ``transitions`` and
+    Returns ``(initial_env_state, trajectory, env_states)``: ``trajectory`` and
     ``env_states`` carry a leading ``[num_steps]`` axis, and ``env_states[t]`` is the env
     state AFTER step t (so the state step t acted from is ``env_states[t - 1]``, or
     ``initial_env_state`` for t = 0).
     """
     env = build_env(config)
-    image_dim = config.environment.utterance_image_dim
+    model = config.model.build(env)
 
-    # Same split as make_train's train(rng), so a given jax_seed inspects the same agents
+    # Same split as make_train's train(rng), so a given jax_seed inspects the same model
     # and reset that training would start from.
     rng = jax.random.key(config.jax_seed)
-    agent_rng, env_rng, rollout_rng = jax.random.split(rng, 3)
-    belief_train_states, utterance_train_states = initialize_agents(config, env, agent_rng)
+    model_rng, env_rng, rollout_rng = jax.random.split(rng, 3)
+    model_state = model.init(model_rng)
     env_state, obs = env.reset(env_rng)
 
-    step_fn = partial(
-        env_step,
-        env=env,
-        render_utterance_fn=make_render_utterance_fn(image_dim),
-        utterance_image_dim=image_dim,
-        inference=config.inference,
-    )
+    step_fn = partial(env_step, env=env, model=model)
 
     def traced_step(carry, _):
-        carry, transition = step_fn(carry, None)
-        return carry, (transition, carry[2])  # carry[2] is the post-step env state
+        carry, trajectory_step = step_fn(carry, None)
+        return carry, (trajectory_step, carry[1])  # carry[1] is the post-step env state
 
     @jax.jit
     def scan(carry):
         return jax.lax.scan(traced_step, carry, xs=None, length=num_steps)[1]
 
-    init_carry = (belief_train_states, utterance_train_states, env_state, obs, rollout_rng)
-    transitions, env_states = jax.device_get(scan(init_carry))
-    return jax.device_get(env_state), transitions, env_states
+    init_carry = (model_state, env_state, obs, rollout_rng)
+    trajectory, env_states = jax.device_get(scan(init_carry))
+    return jax.device_get(env_state), trajectory, env_states
 
 
 # --- Printing ----------------------------------------------------------------------------
@@ -126,16 +123,17 @@ def print_step(t, prev, tr, post, max_utterance_dims):
         tag = "+".join(x for x, on in (("speaks", speaks), ("listens", listens)) if on) or "idle"
         print(f"  agent {agent} (game {int(roles.agent_game_assignment[agent])}, role {role}, "
               f"partner {int(roles.partner_agent[agent])}, {tag})")
-        inputs = tr.utterance_inputs if on_utterance_stage else tr.belief_inputs
+        rec = tr.record
+        inputs = rec.utterance_inputs if on_utterance_stage else rec.belief_inputs
         print(f"      in : b_e {_vec(inputs[0][agent])}   b̄_o {_vec(inputs[1][agent])}   b̿_e {_vec(inputs[2][agent])}")
         if on_utterance_stage:
-            print(f"      out: utterance {_vec(tr.utterance_action[agent], max_utterance_dims)}   "
-                  f"log_prob {tr.utterance_log_prob[agent]:.3f}   value {tr.utterance_value[agent]:.3f}")
+            print(f"      out: utterance {_vec(rec.utterance_action[agent], max_utterance_dims)}   "
+                  f"log_prob {rec.utterance_log_prob[agent]:.3f}   value {rec.utterance_value[agent]:.3f}")
             print(f"      stored utterance (delivered) {_vec(post.agent_utterance_actions_unrendered[agent], max_utterance_dims)}")
         else:
             print(f"      in : utterance image sum {inputs[3][agent].sum():.1f}")
-            print(f"      out: belief action {_vec(tr.belief_action[agent])}   "
-                  f"log_prob {tr.belief_log_prob[agent]:.3f}   value {tr.belief_value[agent]:.3f}")
+            print(f"      out: belief action {_vec(rec.belief_action[agent])}   "
+                  f"log_prob {rec.belief_log_prob[agent]:.3f}   value {rec.belief_value[agent]:.3f}")
         print(f"      env: action {int(post.last_agent_actions[agent])}   obs {int(post.last_agent_observations[agent])}   "
               f"reward {tr.reward[agent]:.3f}")
         print(f"      post: true belief {_vec(post.true_agent_belief_states[agent])}   "
@@ -157,12 +155,12 @@ def main(
         num_steps: Number of env stages (step_env calls) to roll out.
         max_utterance_dims: Utterance vectors are truncated to this many dims when printed.
     """
-    initial_state, transitions, env_states = run_rollout(experiment_config, num_steps)
+    initial_state, trajectory, env_states = run_rollout(experiment_config, num_steps)
     print_initial_state(initial_state)
     prev = initial_state
     for t in range(num_steps):
         post = _at(env_states, t)
-        print_step(t, prev, _at(transitions, t), post, max_utterance_dims)
+        print_step(t, prev, _at(trajectory, t), post, max_utterance_dims)
         prev = post
 
 
