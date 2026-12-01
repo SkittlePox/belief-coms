@@ -163,8 +163,8 @@ stages still enter training as data.
 plus `a_to_b_thrice_example`, overlapping `tests/`. Move what isn't covered into `tests/`
 and delete the rest.
 
-**T6. Dead state and arguments.** `agent_utterance_actions_rendered` is always `None`;
-`global_rng_key` is written at reset and never read; `get_obs(key, ...)` never uses `key`.
+**T6. Dead state and arguments.** `global_rng_key` is written at reset and never read;
+`get_obs(key, ...)` never uses `key`.
 
 ---
 

@@ -125,9 +125,9 @@ class StackedSignificationState:
     which game/role each agent occupies, so per-agent quantities can be gathered
     to/from per-game quantities.
 
-    Utterance fields are carried here. reset initializes the unrendered field to a
-    zero vector per agent (the utterance stage of step_env writes into it); the
-    rendered field is unused for now (None).
+    The agents' utterances are carried here, as raw utterance-action vectors; the env
+    never renders them (perceiving an utterance is up to each agent). reset initializes
+    them to a zero vector per agent, and the utterance stage of step_env writes into them.
     """
 
     # Substates: bookkeeping grouped by concern.
@@ -135,10 +135,9 @@ class StackedSignificationState:
     game_roles: GameRoleState
     game_counters: GameCountersState
 
-    # Communication: the agents' utterance actions (raw and rendered). Populated by
-    # the communication phase of step_env; None after reset.    NOTE: May want to get rid of rendered utterances
-    agent_utterance_actions_unrendered: chex.Array
-    agent_utterance_actions_rendered: chex.Array
+    # Communication: the agents' utterance actions, by speaker. Written by the utterance
+    # stage of step_env (speakers' rows; NaN for everyone else).
+    agent_utterance_actions_unrendered: chex.Array  # [num_agents, utterance_action_dim]
 
     # World: the true DecPOMDP state of each game.
     game_states: chex.Array  # [num_games] (each state is a number)
@@ -879,11 +878,9 @@ class StackedSignificationDecPOMDP:
                 episode_index=jnp.asarray(0, dtype=jnp.int32),
                 episode_horizon=init["episode_horizon"],
             ),
-            # No utterances yet at reset: unrendered starts as a zero vector per agent
-            # (sized by utterance_action_dim) so the utterance stage can write into it;
-            # rendered is unused for now.
+            # No utterances yet at reset: a zero vector per agent (sized by
+            # utterance_action_dim) so the utterance stage can write into it.
             agent_utterance_actions_unrendered=jnp.zeros((self.num_agents, self.utterance_action_dim), dtype=jnp.float32),
-            agent_utterance_actions_rendered=None,
             game_states=game_states,
             true_agent_belief_states=true_agent_belief_states,
             estimated_agent_belief_states=estimated_agent_belief_states,
