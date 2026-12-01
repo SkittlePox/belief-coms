@@ -16,7 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from agents.communication_model import FinalStep, StepActions, Trajectory
+from agents.communication_model import StepActions, Trajectory
 from agents.static.static_communication_model import StaticCommunicationModelConfig
 from communication.communication_scheme import CommunicationConfig
 from communication.game_role_assignment import FixedPairsAssignmentConfig
@@ -101,11 +101,11 @@ def test_rollout_and_update_run_under_jit(model_config_cls):
 
     @jax.jit
     def iteration(state, env_state, obs):
-        env_state, obs, _, trajectory, final_step = collect_rollout(model, state, env, env_state, obs, jax.random.key(4), ROLLOUT_LENGTH)
-        new_state, metrics = model.update(jax.random.key(5), state, trajectory, final_step)
-        return new_state, metrics, trajectory, final_step
+        env_state, obs, _, trajectory = collect_rollout(model, state, env, env_state, obs, jax.random.key(4), ROLLOUT_LENGTH)
+        new_state, metrics = model.update(jax.random.key(5), state, trajectory)
+        return new_state, metrics, trajectory
 
-    new_state, metrics, trajectory, final_step = iteration(state, env_state, obs)
+    new_state, metrics, trajectory = iteration(state, env_state, obs)
 
     assert jax.tree.structure(new_state) == jax.tree.structure(state)
     assert jax.tree.map(jnp.shape, new_state) == jax.tree.map(jnp.shape, state)
@@ -113,12 +113,12 @@ def test_rollout_and_update_run_under_jit(model_config_cls):
     for name, value in metrics.items():
         assert jnp.shape(value) == (), name
 
-    assert isinstance(trajectory, Trajectory) and isinstance(final_step, FinalStep)
+    assert isinstance(trajectory, Trajectory)
     assert trajectory.stage.shape == trajectory.done.shape == (ROLLOUT_LENGTH,)
     assert trajectory.acting.shape == trajectory.reward.shape == (ROLLOUT_LENGTH, NUM_AGENTS)
     for leaf in jax.tree.leaves(trajectory.record):
         assert leaf.shape[0] == ROLLOUT_LENGTH
-    assert final_step.acting.shape == (NUM_AGENTS,)
+    assert trajectory.done.any(), "the rollout holds a completed episode to train on"
 
 
 @MODELS

@@ -13,8 +13,8 @@ One training iteration, as the loop sees it::
     # rollout: num_steps times
     actions, record = model.act(rng, state, obs, stage)
     env_state, obs, reward, ... = env.step_env(rng, env_state, *actions)
-    # update: once, on the stacked Trajectory and the step after it
-    state, metrics = model.update(rng, state, trajectory, final_step)
+    # update: once, on the stacked Trajectory
+    state, metrics = model.update(rng, state, trajectory)
 """
 
 from __future__ import annotations
@@ -65,15 +65,6 @@ class Trajectory(NamedTuple):
     record: Record
 
 
-class FinalStep(NamedTuple):
-    """The step right after a rollout, which has not been taken: what a model needs to
-    bootstrap its values instead of treating the rollout's end as an episode's end."""
-
-    obs: Tuple[jnp.ndarray, ...]  # get_obs at that step, as ``act`` would receive it
-    stage: jnp.ndarray  # scalar UTTERANCE_STAGE / BELIEF_STAGE
-    acting: jnp.ndarray  # [num_agents] bool, as in Trajectory
-
-
 class CommunicationModel(Protocol):
     """The speaker/listener system, as the training loop sees it.
 
@@ -96,6 +87,10 @@ class CommunicationModel(Protocol):
         """
         ...
 
-    def update(self, rng, state: ModelState, trajectory: Trajectory, final_step: FinalStep) -> Tuple[ModelState, Metrics]:
-        """Train on one rollout; returns the new state and a dict of scalar metrics."""
+    def update(self, rng, state: ModelState, trajectory: Trajectory) -> Tuple[ModelState, Metrics]:
+        """Train on one rollout; returns the new state and a dict of scalar metrics.
+
+        The rollout usually ends partway through an episode. A model that needs whole
+        returns can trim to ``training.advantages.in_completed_episode``.
+        """
         ...

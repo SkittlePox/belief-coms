@@ -20,12 +20,12 @@ import jax.numpy as jnp
 from flax.training.train_state import TrainState
 
 from agents.e2e.agent_execution import AgentInferenceConfig
-from agents.communication_model import FinalStep, StepActions, Trajectory
+from agents.communication_model import StepActions, Trajectory
 from agents.e2e.e2e_belief_agents import E2EBeliefAgentConfig
 from agents.e2e.e2e_utterance_agents import E2EUtteranceAgentConfig
 from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
 from tools.utterance_rendering import paint_multiple_splines
-from training.advantages import from_next_step, masked_gae
+from training.advantages import from_next_step, in_completed_episode, masked_gae
 from training.optimizer import OptimizerConfig
 from training.ppo_update import PPOConfig, update_population
 
@@ -68,37 +68,34 @@ class AdvantageOutputs(NamedTuple):
     belief_targets: jnp.ndarray
 
 
-def decision_masks(stage, acting):
-    """``(utterance_decisions, belief_decisions)``, each ``[..., num_agents]`` bool: the
-    speakers on utterance stages and the listeners on belief stages. ``stage`` is
-    ``[...]``, ``acting`` is ``[..., num_agents]``."""
-    return (stage == UTTERANCE_STAGE)[..., None] & acting, (stage == BELIEF_STAGE)[..., None] & acting
+def decision_masks(trajectory: Trajectory):
+    """``(utterance_decisions, belief_decisions)``, each ``[num_steps, num_agents]`` bool:
+    the decisions each population trains on. These are the speakers on utterance stages
+    and the listeners on belief stages, in episodes that end within the rollout (see
+    ``training.advantages.in_completed_episode``)."""
+    acting = trajectory.acting & in_completed_episode(trajectory.done)[:, None]
+    stage = trajectory.stage[:, None]
+    return (stage == UTTERANCE_STAGE) & acting, (stage == BELIEF_STAGE) & acting
 
 
-def compute_advantages(
-    trajectory: Trajectory, last_utterance_value, last_belief_value, gamma: float, gae_lambda: float
-) -> AdvantageOutputs:
+def compute_advantages(trajectory: Trajectory, gamma: float, gae_lambda: float) -> AdvantageOutputs:
     """Per-population advantages + value targets from a rollout.
 
     Listeners decide on belief stages, where the act reward lands. Speakers decide on
     utterance stages and take the reward from the following belief stage. Each population
-    is masked to its own decisions. ``last_*_value`` (``[num_agents]``) is each agent's
-    value at its next decision after the rollout, or 0 to treat the rollout's end as the
-    episode's end.
+    is masked to its own ``decision_masks``, so the episode the rollout cuts off is left
+    out.
     """
     reward = trajectory.reward  # [num_steps, num_agents]
     done = trajectory.done.astype(reward.dtype)  # [num_steps]
-    utterance_decisions, belief_decisions = decision_masks(trajectory.stage, trajectory.acting)
+    utterance_decisions, belief_decisions = decision_masks(trajectory)
 
-    belief_advantages, belief_targets = masked_gae(
-        trajectory.record.belief_value, reward, done, belief_decisions, last_belief_value, gamma, gae_lambda
-    )
+    belief_advantages, belief_targets = masked_gae(trajectory.record.belief_value, reward, done, belief_decisions, gamma, gae_lambda)
     utterance_advantages, utterance_targets = masked_gae(
         trajectory.record.utterance_value,
         from_next_step(reward),
         from_next_step(done),
         utterance_decisions,
-        last_utterance_value,
         gamma,
         gae_lambda,
     )
@@ -232,25 +229,16 @@ class E2ECommunicationModel:
         )
         return actions, record
 
-    def update(self, rng, state: E2EModelState, trajectory: Trajectory, final_step: FinalStep):
+    def update(self, rng, state: E2EModelState, trajectory: Trajectory):
         """GAE per population, then ``config.ppo.update_epochs`` of PPO on each, masked to
-        its own decisions. In "tom" mode PPO still re-runs each agent's own e2e network: the
-        stored log-probs come from that network (see ``inference_agents``).
-
-        Bootstrapping: an agent that decides on ``final_step`` for a population
-        bootstraps from that decision's value. Every other agent, and the population whose
-        stage ``final_step`` is not, bootstraps from 0, treating the rollout's end as the
-        episode's end, since its next decision is not observed.
+        its own ``decision_masks`` (which leave out the episode the rollout cuts off). In
+        "tom" mode PPO still re-runs each agent's own e2e network: the stored log-probs come
+        from that network (see ``inference_agents``).
         """
-        bootstrap_rng, utterance_rng, belief_rng = jax.random.split(rng, 3)
-        _, final_record = self.act(bootstrap_rng, state, final_step.obs, final_step.stage)
-        final_utterance_decisions, final_belief_decisions = decision_masks(final_step.stage, final_step.acting)
-        last_utterance_value = jnp.where(final_utterance_decisions, final_record.utterance_value, 0.0)
-        last_belief_value = jnp.where(final_belief_decisions, final_record.belief_value, 0.0)
-
-        advantages = compute_advantages(trajectory, last_utterance_value, last_belief_value, self.config.gamma, self.config.gae_lambda)
+        utterance_rng, belief_rng = jax.random.split(rng)
+        advantages = compute_advantages(trajectory, self.config.gamma, self.config.gae_lambda)
         record = trajectory.record
-        utterance_decisions, belief_decisions = decision_masks(trajectory.stage, trajectory.acting)
+        utterance_decisions, belief_decisions = decision_masks(trajectory)
 
         utterance_train_states, utterance_metrics = update_population(
             utterance_rng,

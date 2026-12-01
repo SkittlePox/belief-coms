@@ -16,7 +16,7 @@ from typing import Tuple
 
 import jax.numpy as jnp
 
-from agents.communication_model import FinalStep, StepActions, Trajectory
+from agents.communication_model import StepActions, Trajectory
 
 
 @dataclasses.dataclass(frozen=True)
@@ -43,7 +43,7 @@ class StaticCommunicationModel:
         )
         return actions, ()
 
-    def update(self, rng, state, trajectory: Trajectory, final_step: FinalStep):
+    def update(self, rng, state, trajectory: Trajectory):
         return state, {}
 
 

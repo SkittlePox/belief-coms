@@ -12,8 +12,8 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (205: 119 belief-function, 10 stacked env, 7 stacked harness, 30 Q policies,
-  5 GAE, 27 agents, 7 communication-model contract). The contract tests check that every model's rollout
+- Tests pass (205: 119 belief-function, 11 stacked env, 5 stacked harness, 30 Q policies,
+  6 GAE, 27 agents, 7 communication-model contract). The contract tests check that every model's rollout
   and update run, not that PPO learns.
 - Training **runs end to end but does not train**: belief log-probs are `+inf` (B1), env
   beliefs go NaN after a few acts (B5), and multi-round schemes lose their learning signal
@@ -64,12 +64,16 @@ The loop ([train.py](../src/training/train.py), [rollout.py](../src/training/rol
 knows only the env and the `CommunicationModel` protocol
 ([communication_model.py](../src/agents/communication_model.py)): `init`, `act` (returns
 `step_env`'s six actions plus a record) and `update` (given the `Trajectory`, with
-per-agent `acting` masks, and the untaken `FinalStep` for bootstrapping). `ModelConfig` in
+per-agent `acting` masks). `ModelConfig` in
 [config.py](../src/training/config.py) is the union of models, selected on the CLI as
 `model:e2e` or `model:static`:
 
 - [e2e](../src/agents/e2e/e2e_communication_model.py) trains its two populations with the
-  GAE and PPO helpers in `advantages.py` and `ppo_update.py`.
+  GAE and PPO helpers in `advantages.py` and `ppo_update.py`. It trains only on episodes
+  that end within the rollout (`in_completed_episode`): the episode a rollout cuts off is
+  dropped rather than bootstrapped, so GAE is exact without a bootstrap value. Those
+  steps are never trained on, about half an episode per rollout, and a rollout shorter
+  than an episode trains on nothing.
 - [static](../src/agents/static/static_communication_model.py) never learns: fixed
   utterances, beliefs handed back unchanged. A reference for checking the env, the loop
   and logging.
@@ -94,13 +98,6 @@ agent's non-decision steps. That is exact when one role speaks throughout an epi
 `a_to_b`), but where roles alternate within a block, a reward landing on the other role's
 step is dropped. Crediting it means accumulating rewards across non-decision steps, which
 needs a number on every step.
-
-**B4. Truncation is still treated as termination for some agents.** The e2e model
-bootstraps an agent from its value on the `FinalStep` if it decides there; every other
-agent bootstraps from 0. With the rollout's end on an utterance stage, for example, the
-listeners' next decision is never observed, so the belief population always bootstraps
-from 0. A full fix needs the value at each agent's next decision, which may be a stage or
-more past the rollout.
 
 **B6 (unconfirmed). Utterance PPO ratios drift fast.** In a short smoke run,
 `utterance_clip_frac` is ~0.68 from the first iteration and `utterance_approx_kl` reaches ~4

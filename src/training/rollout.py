@@ -13,7 +13,7 @@ from functools import partial
 
 import jax
 
-from agents.communication_model import CommunicationModel, FinalStep, Trajectory
+from agents.communication_model import CommunicationModel, Trajectory
 
 
 def env_step(carry, _, env, model: CommunicationModel):
@@ -49,13 +49,11 @@ def env_step(carry, _, env, model: CommunicationModel):
 def collect_rollout(model: CommunicationModel, model_state, env, env_state, last_obs, rng, num_steps):
     """Scan ``env_step`` ``num_steps`` times, threading the env state forward.
 
-    Returns ``(env_state, last_obs, rng, trajectory, final_step)``: the first three are the
-    post-rollout carry to fold back into the training loop, ``trajectory`` is a
-    ``Trajectory`` whose leaves carry a leading ``[num_steps]`` axis, and ``final_step``
-    describes the next, untaken step, for bootstrapping.
+    Returns ``(env_state, last_obs, rng, trajectory)``: the first three are the
+    post-rollout carry to fold back into the training loop, and ``trajectory`` is a
+    ``Trajectory`` whose leaves carry a leading ``[num_steps]`` axis.
     """
     step_fn = partial(env_step, env=env, model=model)
     init_carry = (model_state, env_state, last_obs, rng)
     (_model_state, env_state, last_obs, rng), trajectory = jax.lax.scan(step_fn, init_carry, xs=None, length=num_steps)
-    final_step = FinalStep(obs=last_obs, stage=env_state.dialog.communicative_round_stage, acting=env.acting_agents(env_state))
-    return env_state, last_obs, rng, trajectory, final_step
+    return env_state, last_obs, rng, trajectory

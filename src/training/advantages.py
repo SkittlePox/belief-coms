@@ -1,7 +1,18 @@
 """Generalized Advantage Estimation (GAE) on the staged env, one decision stream at a time.
 
 A library for ``CommunicationModel.update`` implementations: a model calls ``masked_gae``
-once per network it trains with PPO.
+once per network it trains with PPO, on decision masks trimmed by ``in_completed_episode``.
+
+Truncation: train on completed episodes only
+--------------------------------------------
+A rollout almost always ends partway through an episode, and the decisions in that
+unfinished episode have returns the rollout never sees. Rather than bootstrap them, we
+drop them: ``in_completed_episode`` keeps only the steps up to and including the rollout's
+last episode boundary, and the model trains on those alone. Every kept decision's return
+is then fully observed, so GAE needs no bootstrap value (its running estimate starts at 0
+past the last boundary) and the result is exact for every agent, whichever stage the
+rollout ends on. The cost is that the trimmed steps are never trained on: the next rollout
+picks the episode up after them. A rollout with no episode boundary trains on nothing.
 
 Why this is not a plain single-stream GAE
 ------------------------------------------
@@ -41,7 +52,17 @@ import jax
 import jax.numpy as jnp
 
 
-def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
+def in_completed_episode(dones):
+    """``[num_steps]`` bool: the steps at or before the rollout's last episode boundary,
+    i.e. those whose episode ends within the rollout. ``dones`` is ``[num_steps]``.
+
+    The steps after the last boundary belong to an episode the rollout cuts off; see the
+    module docstring.
+    """
+    return jax.lax.cummax(dones.astype(jnp.int32), axis=0, reverse=True).astype(bool)
+
+
+def masked_gae(values, rewards, dones, active, gamma, gae_lambda):
     """GAE over the full step axis, accruing only on ``active`` steps.
 
     Args (all leading axis ``[num_steps]``):
@@ -49,9 +70,10 @@ def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
         rewards: ``[num_steps, num_agents]`` reward credited to the network per step.
         dones:   ``[num_steps]`` episode-boundary flag (float 0/1) aligned to ``rewards``.
         active:  ``[num_steps, num_agents]`` bool -- the (step, agent) pairs where the agent
-                 actually decided for this network.
-        last_value: ``[num_agents]`` each agent's value at its next decision after the
-                 rollout (0 treats the rollout's end as the episode's end).
+                 actually decided for this network, within ``in_completed_episode``.
+
+    There is no bootstrap value: past the last boundary every agent's running estimate is
+    0, which is exact only because ``active`` excludes the cut-off episode.
 
     Where inactive, the agent's carry (running gae + next bootstrap value) is passed through
     unchanged and a zero advantage is emitted, so each agent's consecutive decisions
@@ -73,7 +95,7 @@ def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
 
     _, advantages = jax.lax.scan(
         _step,
-        (jnp.zeros_like(last_value), last_value),
+        (jnp.zeros_like(values[0]), jnp.zeros_like(values[0])),
         (values, rewards, dones, active),
         reverse=True,
     )
@@ -82,8 +104,10 @@ def masked_gae(values, rewards, dones, active, last_value, gamma, gae_lambda):
 
 def from_next_step(x):
     """Shift a per-step array one step earlier along axis 0, so step t holds step t+1's
-    value; the last step has no follower and gets zeros (the bootstrap value covers it).
+    value; the last step has no follower and gets zeros.
 
-    For utterance-stage decisions, whose reward and ``done`` land on the following step.
+    For utterance-stage decisions, whose reward and ``done`` land on the following step. An
+    utterance decision on the last step is never in a completed episode, so its zero is
+    never used.
     """
     return jnp.concatenate([x[1:], jnp.zeros_like(x[:1])], axis=0)

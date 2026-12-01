@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from communication.communication_scheme import a_to_b_thrice_scheme_fn, b_to_a_scheme_fn
+from communication.communication_scheme import a_to_b_scheme_fn, a_to_b_thrice_scheme_fn, b_to_a_scheme_fn
 from communication.game_role_assignment import simple_assignment_fn
 from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE, StackedSignificationDecPOMDP
 from envs.env_assembly import assemble_environments, guessing_game_spec
@@ -193,6 +193,27 @@ def test_belief_stage_applies_the_listeners_actions(first_round):
     assert jnp.all(after_belief.estimated_agent_belief_states[role1] == r["other_est"][partner][role1])
     assert jnp.all(after_belief.second_order_agent_belief_estimates[role1] == r["self_est"][role1])
     assert jnp.all(after_belief.second_order_agent_belief_estimates[role0] == r["speaker_self_est"][role0])
+
+
+def test_the_act_runs_on_the_estimates_just_written(assembled):
+    """Under a_to_b (one round per block) the belief stage is the act. It runs on, and
+    reports as ``post_comm_estimated_beliefs``, the b̄_o as communication left them: the
+    listeners' rows from their speakers' utterance-stage estimates, the speakers' rows from
+    their listeners' belief-stage estimates."""
+    env = _env(assembled, a_to_b_scheme_fn, game_type_id=0)
+    state, _ = env.reset(jax.random.key(0))
+    beliefs = state.true_agent_belief_states
+    speakers = state.game_roles.agent_role_assignment == 0
+    partner = state.game_roles.partner_agent
+    about_listeners, about_speakers = _skewed(beliefs, 0, 0.5), _skewed(beliefs, 1, 0.5)
+    step_args = (jnp.ones((NUM_AGENTS, 3)), about_listeners, beliefs, beliefs, about_speakers, beliefs)
+
+    after_utt, *_ = env.step_env(jax.random.key(1), state, *step_args)
+    after_belief, _, _, _, post_comm_estimated = env.step_env(jax.random.key(2), after_utt, *step_args)
+
+    assert int(after_belief.game_counters.underlying_env_timestep) == 1, "the belief stage acted"
+    expected = jnp.where(speakers[:, None], about_speakers[partner], about_listeners[partner])
+    assert jnp.all(post_comm_estimated == expected)
 
 
 # --- Schedule and episode boundaries ---------------------------------------------------------
