@@ -48,10 +48,10 @@ def main(
     )
     print(experiment_config, wandb_config)
 
-    # Build the training function from the config, then run it under the seeded RNG.
+    # Build and JIT-compile the training function from the config, then run under the seeded RNG.
     rng = jax.random.key(experiment_config.jax_seed)
-    train = make_train(experiment_config)
-    train(rng)
+    train = jax.jit(make_train(experiment_config))
+    jax.block_until_ready(train(rng))
 
     run.finish()
 

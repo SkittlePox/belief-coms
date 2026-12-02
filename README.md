@@ -63,17 +63,19 @@ are importable from anywhere — no `PYTHONPATH` needed. Run modules by dotted p
 from any directory:
 
 ```bash
-uv run python -m training.inspect_rollout --num-steps 8
+uv run python -m training.launch
 ```
 
-Use the dotted module path (`-m training.inspect_rollout`), not a file path. Running a
-file directly only puts that file's folder on `sys.path`, which breaks sibling package
-imports.
+Use the dotted module path (`-m training.launch`) for library entry points. Standalone
+inspection scripts under `scripts/` can be run directly:
+
+```bash
+uv run python scripts/inspect_rollout.py --num-steps 8
+```
 
 Other entry points follow the same pattern, e.g.:
 
 ```bash
 uv run python -m games.guessing_game
 uv run python -m games.assembly
-uv run python -m training.launch
 ```

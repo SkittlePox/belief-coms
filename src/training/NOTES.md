@@ -1,45 +1,30 @@
-# Training notes (revised 2026-12-01)
+# Training package status (revised 2026-12-02)
 
-Open questions about the training code, to look at more closely.
+`src/training/` is the model-agnostic outer runner (`config.py`, `rollout.py`, `train.py`,
+`launch.py`, `wandb_log.py`). It knows only `SignificationEnv` and the `CommunicationModel`
+protocol, and is otherwise **walled off** while work focuses on `games/`, `signification/`,
+and `agents/`.
 
-## Truncation: rollouts train only on completed episodes
+## Remaining work in `training/`
 
-A rollout usually ends partway through an episode. Instead of bootstrapping the
-decisions in that cut-off episode, we drop them. `in_completed_episode` in
-`agents/rl/advantages.py` keeps only the steps up to and including the rollout's last episode
-boundary (`decision_masks` ANDs this into the speaker and listener decision masks), so GAE
-and PPO skip the cut-off episode. Every kept decision's return is fully observed, so GAE
-needs no bootstrap value and is exact for every agent, whichever stage the rollout ends on.
+1. **W&B logging (`wandb_log.py`, `train.py`, `launch.py`):**
+   - Stream per-iteration metrics from `_update_step` (e.g. via `jax.debug.callback` when
+     `wandb_config.mode != "disabled"`) instead of discarding `train(rng)`'s return value.
+2. **Model-agnostic env & communication metrics (`rollout.py`, `train.py`):**
+   - `rollout.py` currently discards `StepInfo` (`acted`, `post_comm_beliefs`) and
+     `train.py` only surfaces `model.update`'s metrics.
+   - Add outer-loop metrics computed independently of the `CommunicationModel`: reward per
+     act, episode return, terminal/solve rate, pre- vs. post-comm true-state belief gain,
+     partner-estimate error, NaN-belief tripwire rate, and completed-episode / kept-stage
+     fraction.
 
-Steps at the start of a rollout belong to an episode begun in the previous rollout. That
-episode ends inside this rollout, so their returns are complete and they are kept.
+## Future seam touchpoints (only when needed by `signification/` or `agents/`)
 
-This replaced `FinalStep`, the untaken step after a rollout that used to be passed to
-`update` for bootstrapping. It only bootstrapped the population that acts on that step;
-the other population got 0.
-
-### Cost 1: the cut-off steps are never trained on
-
-The next rollout picks the episode up after them, so they are lost. That is half an
-episode per rollout on average, and up to one episode less a step.
-
-With the defaults (10 acts per episode, `rollout_length=128`):
-- `a_to_b`: 20 steps per episode, about 10 of 128 steps lost on average.
-- `a_to_b_thrice`: 60 steps per episode, about 30 lost on average, up to 59.
-
-A longer rollout, relative to the episode length in steps, makes this smaller.
-
-### Cost 2: a rollout with no episode boundary trains on nothing, silently
-
-If `rollout_length` is shorter than an episode in steps, a rollout can contain no
-boundary. Every decision mask is then empty, and nothing raises. The masked means in
-`_ppo_loss` (`agents/rl/ppo_update.py`) guard against an empty mask
-with `max(count, 1)`. The update therefore does nothing and reports zero losses and
-metrics, not NaN.
-
-Episode length in steps is not static (blocks can have different `total_num_rounds`), so
-this can't be checked once from the config.
-
-Options, not decided:
-- Let an empty mask produce NaN, as a tripwire.
-- Log the fraction of decisions trained on (e.g. `trained_fraction`) as a metric.
+- **`Trajectory.acted` (`rollout.py`):** thread `info.acted` onto `Trajectory` once
+  non-act rewards switch from `NaN` to `0.0` (fixing multi-round / alternating-role GAE,
+  B2 in `docs/codebase_overview.md`).
+- **Extra context for `model.act` (`rollout.py`):** currently passes `(rng, state, obs, stage)`;
+  if a future model needs `acting` or `partner_agent` at `act` time, bundle them into a
+  `StepContext` here.
+- **Model registration (`config.py`):** add new `CommunicationModel` configs to
+  `ModelConfig` (as a `Union[Annotated[..., tyro.conf.subcommand(...)], ...]`).

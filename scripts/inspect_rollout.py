@@ -2,7 +2,7 @@
 
 Example::
 
-    uv run python -m training.inspect_rollout --num-steps 16 \\
+    uv run python scripts/inspect_rollout.py --num-steps 16 \\
         --schedule.scheme a_to_b \\
         pairing:fixed --pairing.num-agents 4 --pairing.acts-per-episode 3 \\
         model:static

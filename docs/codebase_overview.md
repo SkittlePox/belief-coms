@@ -68,9 +68,6 @@ contract against every model in `ModelConfig`.
 `train.py` collects no env-side metrics outside `model.update`, and `launch.py` discards
 what `train()` returns.
 
-**T2. `train` is not jitted.** It traces end to end (`jax.eval_shape` passes), but
-`launch.py` calls `train(rng)` without `jax.jit`.
-
 ---
 
 ## `agents`
