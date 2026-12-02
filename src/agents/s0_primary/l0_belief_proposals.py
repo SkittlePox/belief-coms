@@ -41,9 +41,8 @@ class L0BeliefProposalNetwork(nn.Module):
         value: ``[...]``.
 
     The actor is a dense trunk feeding two heads: K rows of logits, whose
-    ``softplus(.) + 1e-4`` are each Dirichlet's concentration (as in the e2e belief
-    networks), and the K prior logits. The critic runs its own copy of the trunk (separate
-    params) into a scalar.
+    ``softplus(.) + 1e-4`` are each Dirichlet's concentration, and the K prior logits. The
+    critic runs its own copy of the trunk (separate params) into a scalar.
     """
 
     num_proposals: int

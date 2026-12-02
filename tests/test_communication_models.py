@@ -28,9 +28,14 @@ from training.train import build_env, make_train
 NUM_AGENTS = 4
 ROLLOUT_LENGTH = 8  # divisible by PPOConfig.num_minibatches
 
-# Each member of the ModelConfig union is Annotated[ConfigClass, subcommand]; test each
-# class with its default knobs.
-MODEL_CONFIGS = [typing.get_args(member)[0] for member in typing.get_args(ModelConfig)]
+# ModelConfig is either a single Annotated[ConfigClass, subcommand] or a Union of them;
+# unwrap every registered ConfigClass and test each with its default knobs.
+def _unwrap_model_configs(tp):
+    members = typing.get_args(tp) if typing.get_origin(tp) is typing.Union else (tp,)
+    return [typing.get_args(m)[0] if typing.get_origin(m) is typing.Annotated else m for m in members]
+
+
+MODEL_CONFIGS = _unwrap_model_configs(ModelConfig)
 MODELS = pytest.mark.parametrize("model_config_cls", MODEL_CONFIGS, ids=[cls.__name__ for cls in MODEL_CONFIGS])
 
 

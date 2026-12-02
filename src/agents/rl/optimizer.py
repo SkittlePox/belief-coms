@@ -2,14 +2,15 @@
 
 ``OptimizerConfig`` follows the same tyro-facing ``build()`` idiom as the assignment /
 communication / agent configs: a dataclass of knobs whose ``build()`` returns the
-configured object -- here an ``optax.GradientTransformation`` -- keeping the training
-code free of optimizer-parsing. Belief and utterance agents each get their own instance
-(they are separate populations trained independently), so their learning rates and
-clipping can diverge without touching the other.
+configured object -- here an ``optax.GradientTransformation`` -- keeping communication
+models free of optimizer-parsing. Separate agent populations can each hold their own
+instance so their learning rates and clipping diverge independently.
 """
 
 from __future__ import annotations
+
 import dataclasses
+
 import optax
 
 

@@ -12,26 +12,15 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (205: 119 belief-function, 11 stacked env, 5 stacked harness, 30 Q policies,
-  6 GAE, 27 agents, 7 communication-model contract). The contract tests check that every model's rollout
-  and update run, not that PPO learns.
-- Training **runs end to end but does not train**: belief log-probs are `+inf` (B1), env
-  beliefs go NaN after a few acts (B5), and multi-round schemes lose their learning signal
-  (B2).
-- The env takes communication updates to every belief level, but the e2e agents only
-  produce utterances and the listener's b_e; the e2e model passes the four b̄_o / b̿_e
-  inputs through unchanged. What should produce them is open in
-  [src/agents/NOTES.md](../src/agents/NOTES.md).
+- Tests pass (191: 119 belief-function, 11 stacked env, 5 stacked harness, 30 Q policies,
+  6 GAE, 4 PPO update, 12 agents, 4 communication-model contract).
+- Legacy `agents/e2e/` has been removed; `static` is currently the only wired
+  `CommunicationModel`, while the inferential networks in `agents/s0_primary/` and the
+  generalized RL/PPO utilities in `agents/rl/` are ready for new communication models.
+- Multi-round communication schemes still carry `NaN` reward placeholders on non-act
+  stages (B2), and belief-producing listeners must respect state-support invariants (D3 /
+  B5).
 - The only environment is the guessing game, a weak test of communication (D4).
-
-### Suggested order
-
-1. Trimming: T6, T9–T11.
-2. B1, B2 and B5, plus a smoke test of `make_train` that asserts finite metrics. B1 and B5
-   share a root cause in the belief action, so settle D3 first.
-3. Agent outputs for the new estimate inputs ([src/agents/NOTES.md](../src/agents/NOTES.md)).
-4. wandb logging (G5).
-5. An env where communication is necessary (D4), to prove learning works.
 
 ---
 
@@ -54,7 +43,8 @@ IDs so they can be referenced in discussion; delete them when resolved.
   b̄_o and b̿_e) or `_step_env_belief_stage` (listeners' b_e, b̄_o and b̿_e, then the act
   and episode boundary on a block's last round). Its docstring lists the six action
   inputs and which rows each writes. `get_obs` returns every belief level on both stages;
-  only the utterances are NaN on the utterance stage, when there is nothing to hear.
+  only the utterances are NaN on the utterance stage (and on non-listening rows on the
+  belief stage), when there is nothing to hear.
 
 ---
 
@@ -64,55 +54,19 @@ The loop ([train.py](../src/training/train.py), [rollout.py](../src/training/rol
 knows only the env and the `CommunicationModel` protocol
 ([communication_model.py](../src/agents/communication_model.py)): `init`, `act` (returns
 `step_env`'s six actions plus a record) and `update` (given the `Trajectory`, with
-per-agent `acting` masks). `ModelConfig` in
-[config.py](../src/training/config.py) is the union of models, selected on the CLI as
-`model:e2e` or `model:static`:
+per-agent `acting` masks). `ModelConfig` in [config.py](../src/training/config.py) selects
+the active model:
 
-- [e2e](../src/agents/e2e/e2e_communication_model.py) trains its two populations with the
-  GAE and PPO helpers in `advantages.py` and `ppo_update.py`. It trains only on episodes
-  that end within the rollout (`in_completed_episode`): the episode a rollout cuts off is
-  dropped rather than bootstrapped, so GAE is exact without a bootstrap value. Those
-  steps are never trained on, about half an episode per rollout, and a rollout shorter
-  than an episode trains on nothing.
 - [static](../src/agents/static/static_communication_model.py) never learns: fixed
   utterances, beliefs handed back unchanged. A reference for checking the env, the loop
   and logging.
 
 [test_communication_models.py](../tests/test_communication_models.py) runs the protocol
-contract against every model in the union.
+contract against every model in `ModelConfig`.
 
-**B1. Belief log-prob is `+inf`, so belief PPO is NaN from iteration 0.** The guessing-game
-prior has zero mass on the done state. With `multiply_by_ego_belief` on (the default), the
-e2e belief agent's logits are `log b + log L`, so `log b = -inf` there, the Dirichlet
-concentration is `1e-4`, sampled coordinates come out as exactly `0.0`, and `log_prob` is
-`+inf` on every belief stage (still visible in `inspect_rollout`). The same exact zeros feed
-B5. Fix options are D3.
-
-**B2. Multi-round schemes have no learning signal.** In e.g. `a_to_b_thrice`, non-final
-belief stages carry a NaN reward placeholder that is never filled in. In `masked_gae`
-([advantages.py](../src/training/advantages.py)) the NaN propagates backward to almost
-every decision step of both populations, and `_ppo_loss` then `nan_to_num`s those
-advantages to 0. Single-round schemes are unaffected. The placeholder also blocks a
-related fix: GAE is masked per agent, and ignores rewards and episode boundaries on an
-agent's non-decision steps. That is exact when one role speaks throughout an episode (e.g.
-`a_to_b`), but where roles alternate within a block, a reward landing on the other role's
-step is dropped. Crediting it means accumulating rewards across non-decision steps, which
-needs a number on every step.
-
-**B6 (unconfirmed). Utterance PPO ratios drift fast.** In a short smoke run,
-`utterance_clip_frac` is ~0.68 from the first iteration and `utterance_approx_kl` reaches ~4
-by the second. Could be the high-dimensional unbounded Gaussian, or a mismatch between the
-stored and recomputed log-prob. Check that the ratio is exactly 1 on the first minibatch of
-the first epoch.
-
-**G4. ToM executors are placeholders.** `execute_tom_*` in
-[inference_agents.py](../src/agents/e2e/inference_agents.py) behave like the e2e agents, and they
-vmap the partner population index-aligned instead of gathering the real partner via
-`game_roles.partner_agent`.
-
-**G5. No wandb logging.** [wandb_log.py](../src/training/wandb_log.py) is empty and
-`launch.py` discards what `train()` returns. Simplest option: a `jax.debug.callback` in
-`_update_step` that calls `wandb.log`.
+**G5. No wandb logging.** [wandb_log.py](../src/training/wandb_log.py) is empty,
+`train.py` collects no env-side metrics outside `model.update`, and `launch.py` discards
+what `train()` returns.
 
 **T2. `train` is not jitted.** It traces end to end (`jax.eval_shape` passes), but
 `launch.py` calls `train(rng)` without `jax.jit`.
@@ -124,39 +78,36 @@ vmap the partner population index-aligned instead of gathering the real partner 
 
 ## `agents`
 
-See also [src/agents/NOTES.md](../src/agents/NOTES.md) for the current agents and the open
-question of what produces b̄_o and b̿_e.
+See also [src/agents/NOTES.md](../src/agents/NOTES.md) for the `s0_primary` networks and
+`step_env` action slots. Shared RL helpers live in `agents/rl/`:
+- [advantages.py](../src/agents/rl/advantages.py): `in_completed_episode`,
+  `decision_masks`, `masked_gae`, `utterance_gae`, `belief_gae`.
+- [ppo_update.py](../src/agents/rl/ppo_update.py): `init_population`,
+  `batched_train_states`, `execute_agents`, and `update_population` (supports custom
+  `eval_fn` for composite actions, multi-network parameter trees and auxiliary losses).
+- [optimizer.py](../src/agents/rl/optimizer.py): `OptimizerConfig`.
 
-**D3. What is a belief action?** The e2e belief agent uses `softplus(logits)` as a Dirichlet
-concentration, with `logits = log b + log L` when `multiply_by_ego_belief` is on (the
-default) and `log L` alone when it is off. Besides B1, the "on" form is not a Bayesian
-update: it is not invariant to adding a constant to `log L`, and the Dirichlet's mean is
-`∝ softplus(log posterior)`, not the posterior. The "off" form avoids B1's `-inf` but has
-no support guarantee at all. The listener also adopts its sample
-verbatim as its true belief, so it can drop support it never ruled out (the true-belief
-half of B5). Options:
-- a Dirichlet restricted to the support of `b` (zero-support coordinates fixed at 0 and
-  excluded from `log_prob`);
-- make the action a log-likelihood vector and compute the belief as `normalize(b · L)` (a
-  "likelihood action"), which makes the support guarantee exact.
+**B2. Multi-round schemes have no learning signal.** In e.g. `a_to_b_thrice`, non-final
+belief stages carry a NaN reward placeholder that is never filled in. In `masked_gae`
+([advantages.py](../src/agents/rl/advantages.py)) the NaN propagates backward across
+decision steps, and `_ppo_loss` then `nan_to_num`s those advantages to 0. Replacing the
+placeholder with `0.0` + `Trajectory.acted` and accumulating rewards across non-decision
+steps fixes both multi-round and alternating-role schemes.
 
-**Perf.** The conv trunk has no pooling: 32×32×64 → Dense(128) is ~8.4M params per trunk,
-and the actor and critic each have one, so ~17M per belief agent, times `num_agents`.
-
-**Minor.** Utterance samples are unbounded Gaussians around a sigmoid mean; the renderer
-clips them to [0, 1].
+**D3. What is a listener belief action?** A listener whose adopted belief drops support on
+a non-ruled-out state triggers the env's `0/0 -> NaN` observation-update tripwire (B5),
+and a Dirichlet with concentration `< 1` on zero-support states yields `+inf` `log_prob`.
+New listener models (and how `L0PragmaticListener` maps inferred speaker beliefs onto the
+listener's own `b_e`) need a support-safe parameterization (e.g. a likelihood-ratio update
+`normalize(b_e * L)` or support-restricted distribution).
 
 ---
 
 ## `communication`
 
-**B5. Env beliefs go NaN within a few acts.** Measured 2026-11-16 with untrained agents:
-most seeds NaN by the first or second act. The NaN tripwire is reporting a real problem: an
-untrained listener adopts a Dirichlet sample with exact zeros (B1, D3), so it often rules
-out the true state, and the next observation is impossible under its belief. NaN beliefs
-then flow into agent inputs and the advantages. (A second trigger, in the b̄_o update, came
-from the old probability-matching policies; Boltzmann policies give every real action
-positive probability, so it should be gone. Re-measure once D3 is settled.)
+**B5. Zero-support listener beliefs trip `NaN` on subsequent acts.** `_step_env_belief_stage`
+adopts `listener_ego_belief_actions` verbatim; if a belief assigns exact zero mass to the
+true state, the next observation divides `0/0` and sets beliefs to `NaN` by design.
 
 **D1. Reset observations.** The stacked env emits no reset observation; every belief level
 starts at the prior. `belief_representations` argues this is a significant modelling error
@@ -218,5 +169,5 @@ docstring reference in `flexible_env.py` remains.
 
 **Minor.** `utterance_rendering` clips indices to `image_dim` rather than `image_dim - 1`
 (harmless: out-of-bounds scatters are dropped), its brush is an asymmetric 2×2, and its
-`__main__` writes `test_renders.png` to the CWD. `visualization.py` is used only by
-`E2ECommunicationModel.debug_samples`, which nothing calls.
+`__main__` writes `test_renders.png` to the CWD. `visualization.py` and
+`utterance_rendering.py` are kept for plotting and future image-perceiving listeners.

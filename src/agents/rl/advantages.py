@@ -1,7 +1,7 @@
 """Generalized Advantage Estimation (GAE) on the staged env, one decision stream at a time.
 
 A library for ``CommunicationModel.update`` implementations: a model calls ``masked_gae``
-once per network it trains with PPO, on decision masks trimmed by ``in_completed_episode``.
+once per network it trains with RL, on decision masks trimmed by ``in_completed_episode``.
 
 Truncation: train on completed episodes only
 --------------------------------------------
@@ -51,6 +51,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from agents.communication_model import Trajectory
+from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
+
 
 def in_completed_episode(dones):
     """``[num_steps]`` bool: the steps at or before the rollout's last episode boundary,
@@ -60,6 +63,15 @@ def in_completed_episode(dones):
     module docstring.
     """
     return jax.lax.cummax(dones.astype(jnp.int32), axis=0, reverse=True).astype(bool)
+
+
+def decision_masks(trajectory: Trajectory):
+    """``(utterance_decisions, belief_decisions)``, each ``[num_steps, num_agents]`` bool:
+    the speakers on utterance stages and the listeners on belief stages, in episodes that
+    end within the rollout (see ``in_completed_episode``)."""
+    acting = trajectory.acting & in_completed_episode(trajectory.done)[:, None]
+    stage = trajectory.stage[:, None]
+    return (stage == UTTERANCE_STAGE) & acting, (stage == BELIEF_STAGE) & acting
 
 
 def masked_gae(values, rewards, dones, active, gamma, gae_lambda):
@@ -111,3 +123,19 @@ def from_next_step(x):
     never used.
     """
     return jnp.concatenate([x[1:], jnp.zeros_like(x[:1])], axis=0)
+
+
+def utterance_gae(values, trajectory: Trajectory, gamma: float, gae_lambda: float):
+    """``(advantages, targets)`` for speaker decisions (utterance stages; reward and ``done``
+    shifted from the following belief stage), masked to completed episodes."""
+    utterance_decisions, _ = decision_masks(trajectory)
+    done = trajectory.done.astype(trajectory.reward.dtype)
+    return masked_gae(values, from_next_step(trajectory.reward), from_next_step(done), utterance_decisions, gamma, gae_lambda)
+
+
+def belief_gae(values, trajectory: Trajectory, gamma: float, gae_lambda: float):
+    """``(advantages, targets)`` for listener decisions (belief stages; reward and ``done``
+    on the same step), masked to completed episodes."""
+    _, belief_decisions = decision_masks(trajectory)
+    done = trajectory.done.astype(trajectory.reward.dtype)
+    return masked_gae(values, trajectory.reward, done, belief_decisions, gamma, gae_lambda)
