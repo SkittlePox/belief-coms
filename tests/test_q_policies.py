@@ -1,5 +1,5 @@
 """Tests for the Q-function policies: the guessing game's Q functions, the Boltzmann
-policy, the policy bundle, and the stacked env's priors for untracked belief levels.
+policy, the policy bundle, and the signification env's stand-ins for untracked belief levels.
 
 Run with::
 
@@ -8,7 +8,6 @@ Run with::
 
 import functools
 
-import distrax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -23,12 +22,12 @@ GAMMA = 0.9
 WAIT = 3
 
 
-def _categorical(probs):
-    return distrax.Categorical(probs=jnp.array(probs, dtype=jnp.float32))
+def _probs(probs):
+    return jnp.array(probs, dtype=jnp.float32)
 
 
 def _brute_force_presser_q(params, belief, depth=120, gamma=GAMMA):
-    """Q(b, a) by a depth-limited Bellman lookahead read straight off the env tensors.
+    """Q(b, a) by a depth-limited Bellman lookahead read straight off the game tensors.
 
     The observer's action is inert, so it is fixed to wait. Reachable beliefs are few
     (supports shrink, weights keep their ratios), so memoizing on the rounded belief keeps
@@ -76,7 +75,7 @@ BELIEFS = [
 def test_presser_q_matches_brute_force_lookahead(belief):
     """The closed-form presser Q equals the optimal Q found by searching the real tensors."""
     spec = guessing_game_spec(discount_factor=GAMMA)
-    b = _categorical(belief)
+    b = _probs(belief)
     got = np.asarray(spec.q_functions[0](b, b))
     want = _brute_force_presser_q(spec.params, belief)
     np.testing.assert_allclose(got, want, atol=1e-5)
@@ -85,20 +84,20 @@ def test_presser_q_matches_brute_force_lookahead(belief):
 def test_presser_q_ignores_the_estimate_of_the_observer():
     """The observer is inert in T, O and R, so b̄_o cannot move the presser's values."""
     q = guessing_game_spec().q_functions[0]
-    b = _categorical([0.6, 0.3, 0.1, 0.0])
-    np.testing.assert_allclose(q(b, _categorical([1, 0, 0, 0])), q(b, _categorical([0, 0, 1, 0])))
+    b = _probs([0.6, 0.3, 0.1, 0.0])
+    np.testing.assert_allclose(q(b, _probs([1, 0, 0, 0])), q(b, _probs([0, 0, 1, 0])))
 
 
 def test_presser_prefers_waiting_on_the_prior_and_pressing_when_certain():
     q = guessing_game_spec().q_functions[0]
-    assert int(jnp.argmax(q(_categorical([1 / 3, 1 / 3, 1 / 3, 0]), _categorical([1 / 3, 1 / 3, 1 / 3, 0])))) == WAIT
-    assert int(jnp.argmax(q(_categorical([0, 0, 1, 0]), _categorical([1 / 3, 1 / 3, 1 / 3, 0])))) == 2
+    assert int(jnp.argmax(q(_probs([1 / 3, 1 / 3, 1 / 3, 0]), _probs([1 / 3, 1 / 3, 1 / 3, 0])))) == WAIT
+    assert int(jnp.argmax(q(_probs([0, 0, 1, 0]), _probs([1 / 3, 1 / 3, 1 / 3, 0])))) == 2
 
 
 def test_observer_policy_is_uniform():
     spec = guessing_game_spec()
-    q_values = spec.q_functions[1](_categorical([0.6, 0.3, 0.1, 0.0]), _categorical([0, 1, 0, 0]))
-    np.testing.assert_allclose(boltzmann_policy(q_values, spec.inverse_temperature).probs, 0.25, atol=1e-6)
+    q_values = spec.q_functions[1](_probs([0.6, 0.3, 0.1, 0.0]), _probs([0, 1, 0, 0]))
+    np.testing.assert_allclose(boltzmann_policy(q_values, spec.inverse_temperature), 0.25, atol=1e-6)
 
 
 @pytest.mark.parametrize("role", [0, 1])
@@ -107,7 +106,7 @@ def test_nan_beliefs_give_nan_q_values(role, which):
     """Tripwire: a NaN belief must not come out as a healthy-looking policy, even in a Q
     function that does not read that belief."""
     q = guessing_game_spec().q_functions[role]
-    healthy, broken = _categorical([0.5, 0.5, 0, 0]), _categorical([jnp.nan] * 4)
+    healthy, broken = _probs([0.5, 0.5, 0, 0]), _probs([jnp.nan] * 4)
     q_values = q(broken, healthy) if which == "ego" else q(healthy, broken)
     assert np.all(np.isnan(np.asarray(q_values)))
 
@@ -115,7 +114,7 @@ def test_nan_beliefs_give_nan_q_values(role, which):
 @pytest.mark.parametrize("inverse_temperature", [0.0, 1.0, 10.0])
 def test_boltzmann_gives_unavailable_actions_zero_probability(inverse_temperature):
     """-inf Q (padding) means probability 0 at any β -- including β = 0, where β · -inf is NaN."""
-    probs = np.asarray(boltzmann_policy(jnp.array([1.0, 0.0, -jnp.inf]), inverse_temperature).probs)
+    probs = np.asarray(boltzmann_policy(jnp.array([1.0, 0.0, -jnp.inf]), inverse_temperature))
     assert probs[2] == 0.0
     np.testing.assert_allclose(probs.sum(), 1.0, atol=1e-6)
     expected = np.exp(inverse_temperature * np.array([1.0, 0.0]))
@@ -126,36 +125,32 @@ def test_policy_bundle_dispatches_traced_game_type_and_role():
     """The bundle reproduces boltzmann(Q_role(b_e, b̄_o), β) with traced indices."""
     spec = guessing_game_spec()
     _, bundle = assemble_environments([guessing_game_spec])
-    ego_belief, estimate = _categorical([0.6, 0.3, 0.1, 0.0]), _categorical([0.2, 0.2, 0.6, 0.0])
+    ego_belief, partner_belief = _probs([0.6, 0.3, 0.1, 0.0]), _probs([0.2, 0.2, 0.6, 0.0])
     for role in (0, 1):
-        got = jax.jit(lambda r: bundle(jnp.array(0), r, ego_belief, estimate).probs)(jnp.array(role))
-        want = boltzmann_policy(spec.q_functions[role](ego_belief, estimate), spec.inverse_temperature).probs
+        got = jax.jit(lambda r: bundle(jnp.array(0), r, ego_belief, partner_belief))(jnp.array(role))
+        want = boltzmann_policy(spec.q_functions[role](ego_belief, partner_belief), spec.inverse_temperature)
         np.testing.assert_allclose(got, want, atol=1e-6)
 
 
 @pytest.mark.parametrize("is_first_act", [True, False])
 def test_untracked_level_predictions(is_first_act):
-    """The predictions that reach levels above b̿_e never use a lower level in place of an
-    untracked one. Both are Boltzmann policies with a stand-in belief U in every untracked
-    slot: ego_action_as_they_predict = π_e(b̿_e, U), other_action_as_they_think_we_predict =
-    π_o(U, U). U is the initial state distribution on the first act, uniform over all real
-    states (terminal included) afterwards."""
+    """Predictions reaching levels above b̿_e never substitute a lower level:
+    partner_predicted_ego_action = π_e(b̿_e, U), second_order_partner_action = π_o(U, U)."""
     harness = Harness.build()
     env = harness.env
     params = jax.tree.map(lambda leaf: leaf[0], env.all_env_parameters)
-    second_order = _categorical([0.7, 0.2, 0.1, 0.0])
-    stand_in = _categorical([1 / 3, 1 / 3, 1 / 3, 0.0] if is_first_act else [0.25, 0.25, 0.25, 0.25])
+    second_order = _probs([0.7, 0.2, 0.1, 0.0])
+    stand_in = _probs([1 / 3, 1 / 3, 1 / 3, 0.0] if is_first_act else [0.25, 0.25, 0.25, 0.25])
     for role in (0, 1):
-        ego_action_as_they_predict, other_action_as_they_think_we_predict = env._untracked_level_predictions(
+        partner_predicted_ego_action, second_order_partner_action = env._untracked_level_predictions(
             0, role, params, second_order, jnp.array(is_first_act)
         )
-        np.testing.assert_allclose(ego_action_as_they_predict.probs, env.policy_bundle(0, role, second_order, stand_in).probs, atol=1e-6)
+        np.testing.assert_allclose(partner_predicted_ego_action, env.policy_bundle(0, role, second_order, stand_in), atol=1e-6)
         np.testing.assert_allclose(
-            other_action_as_they_think_we_predict.probs, env.policy_bundle(0, 1 - role, stand_in, stand_in).probs, atol=1e-6
+            second_order_partner_action, env.policy_bundle(0, 1 - role, stand_in, stand_in), atol=1e-6
         )
-    # The presser's prediction really depends on b̿_e: a sharp b̿_e makes it press that button.
-    presser_prediction, _ = env._untracked_level_predictions(0, 0, params, _categorical([0, 0, 1, 0]), jnp.array(is_first_act))
-    assert int(jnp.argmax(presser_prediction.probs)) == 2
+    presser_prediction, _ = env._untracked_level_predictions(0, 0, params, _probs([0, 0, 1, 0]), jnp.array(is_first_act))
+    assert int(jnp.argmax(presser_prediction)) == 2
 
 
 def test_untracked_presser_prediction_is_not_uniform_actions():
@@ -164,28 +159,21 @@ def test_untracked_presser_prediction_is_not_uniform_actions():
     env = Harness.build().env
     params = jax.tree.map(lambda leaf: leaf[0], env.all_env_parameters)
     for is_first_act in (True, False):
-        _, presser_prediction = env._untracked_level_predictions(0, 1, params, _categorical([0.25] * 4), jnp.array(is_first_act))
-        assert int(jnp.argmax(presser_prediction.probs)) == WAIT
-        assert float(presser_prediction.probs[WAIT]) > 0.5
+        _, presser_prediction = env._untracked_level_predictions(0, 1, params, _probs([0.25] * 4), jnp.array(is_first_act))
+        assert int(jnp.argmax(presser_prediction)) == WAIT
+        assert float(presser_prediction[WAIT]) > 0.5
 
 
 def test_first_act_flag_reaches_the_untracked_predictions(monkeypatch):
-    """_step_underlying_env passes "is this the episode's first act" down to
-    _untracked_level_predictions.
-
-    The guessing game cannot show this on its own: U is symmetric over the referents, so
-    every π(U, ·) presses each button equally, and a symmetric P(press) cancels out of
-    the observer's b̿_e. Wrap the real predictions so that ONLY on the first act the
-    presser's predicted action skews toward button 0: the observer's b̿_e must then
-    differ between a first act and a later act, while b_e and b̄_o must not."""
+    """_step_underlying_env passes ``is_first_act`` down to _untracked_level_predictions."""
     harness = Harness.build()
     env = harness.env
     real = env._untracked_level_predictions
 
-    def flagged(game_type, role, game_params, second_order_ego_estimate, is_first_act):
-        ego, other = real(game_type, role, game_params, second_order_ego_estimate, is_first_act)
+    def flagged(game_type, role, game_params, second_order_belief, is_first_act):
+        ego, other = real(game_type, role, game_params, second_order_belief, is_first_act)
         skewed = jnp.array([0.9, 0.0, 0.0, 0.1])
-        return ego, distrax.Categorical(probs=jnp.where(is_first_act, skewed, other.probs))
+        return ego, jnp.where(is_first_act, skewed, other)
 
     monkeypatch.setattr(env, "_untracked_level_predictions", flagged)
     state, _ = harness.reset(0)

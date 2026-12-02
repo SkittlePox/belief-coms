@@ -7,7 +7,6 @@ Run with::
     uv run pytest tests/test_stacked_env.py
 """
 
-import distrax
 import jax
 import jax.numpy as jnp
 import pytest
@@ -78,12 +77,12 @@ def test_policies_dispatch_by_game_type_and_role(assembled):
     policy is uniform."""
     env = _env(assembled, b_to_a_scheme_fn, game_type_id=0)
     guessing_game = guessing_game_spec()
-    ego_belief = distrax.Categorical(probs=jnp.array([0.6, 0.3, 0.1, 0.0]))
-    other_belief_estimate = distrax.Categorical(probs=jnp.array([0.2, 0.2, 0.6, 0.0]))
+    ego_belief = jnp.array([0.6, 0.3, 0.1, 0.0])
+    partner_belief = jnp.array([0.2, 0.2, 0.6, 0.0])
 
-    role_0_probs = env.policy_bundle(0, 0, ego_belief, other_belief_estimate).probs
-    role_1_probs = env.policy_bundle(0, 1, ego_belief, other_belief_estimate).probs
-    expected_role_0 = boltzmann_policy(guessing_game.q_functions[0](ego_belief, other_belief_estimate), guessing_game.inverse_temperature).probs
+    role_0_probs = env.policy_bundle(0, 0, ego_belief, partner_belief)
+    role_1_probs = env.policy_bundle(0, 1, ego_belief, partner_belief)
+    expected_role_0 = boltzmann_policy(guessing_game.q_functions[0](ego_belief, partner_belief), guessing_game.inverse_temperature)
 
     assert jnp.allclose(role_0_probs, expected_role_0)
     assert jnp.allclose(role_1_probs, 0.25)

@@ -1,21 +1,23 @@
 import dataclasses
 import jax, chex
 import jax.numpy as jnp
-import distrax
 from flax import struct
 from typing import Any, Callable, Sequence, Tuple
 from functools import partial
 from communication.game_role_assignment import AssignmentFn
 from communication.communication_scheme import CommunicationSchemeFn
 
-# FlexibleEnvParams / PolicyBundle / NUM_ROLES are defined in envs.flexible_env (the leaf of
-# the env-definition dependency graph) and consumed here.
-from envs.flexible_env import NUM_ROLES, FlexibleEnvParams, PolicyBundle
+from envs.flexible_env import NUM_ROLES, GameParams, PolicyBundle
 from tools.belief_representations import (
-    update_other_belief_estimate_with_observation_only,
-    update_second_order_ego_estimate_with_observation_only,
-    update_with_observation_only,
+    update_ego_belief,
+    update_partner_belief,
+    update_second_order_belief,
 )
+
+
+def _sample_probs(key, probs):
+    """Draw categorical index(es) from probability vector(s) ``[..., K]``."""
+    return jax.random.categorical(key, jnp.log(probs))
 
 
 # A communicative round runs in two stages, one per step_env call; the state's
@@ -174,25 +176,12 @@ class StackedSignificationDecPOMDP:
     def __init__(
         self,
         num_agents: int,
-        all_env_parameters: FlexibleEnvParams,
+        all_env_parameters: GameParams,
         policy_bundle: PolicyBundle,
         assignment_fn: AssignmentFn,
         communication_scheme_fn: CommunicationSchemeFn,
         utterance_action_dim: int,
     ) -> None:
-        """
-        Args:
-            num_agents
-            all_env_parameters: Stacked FlexibleEnvParams, indexed by game type along the leading axis.
-            policy_bundle: policy_bundle(game_type, role, ego_belief, other_belief_estimate)
-                -> Categorical over actions, a Boltzmann policy over that (game type,
-                role)'s Q function; game_type and role may be traced (see
-                envs.env_assembly.assemble_environments).
-            assignment_fn
-            communication_scheme_fn: Maps the cumulative in-game timestep to the
-                CommunicationScheme in force at that timestep (see communication_scheme.py).
-            utterance_action_dim: Constant length of each agent's utterance-action vector.
-        """
         self.num_agents = num_agents
         self.all_env_parameters = all_env_parameters
         self.assignment_fn = assignment_fn
@@ -206,96 +195,66 @@ class StackedSignificationDecPOMDP:
         self.policy_bundle = policy_bundle
         self.num_game_types = all_env_parameters.transition.shape[0]
 
-    def _untracked_level_predictions(self, game_type, role, game_params, second_order_ego_estimate, is_first_act):
-        """The two action predictions that reach belief levels above b̿_e, which are not
-        tracked. Returns ``(ego_action_as_they_predict, other_action_as_they_think_we_predict)``:
+    def _untracked_level_predictions(self, game_type, role, game_params, second_order_belief, is_first_act):
+        """Action predictions reaching belief levels above b̿_e (untracked):
 
-            ego_action_as_they_predict            = π_e(b̿_e, b⃛_o)   our action, as the partner predicts it
-            other_action_as_they_think_we_predict = π_o(b⃛_o, b⁗_e)   their action, as they think we predict it
+            partner_predicted_ego_action = π_e(b̿_e, U)
+            second_order_partner_action  = π_o(U, U)
 
-        A lower level is never substituted for an untracked one. Both are Boltzmann policies
-        from the bundle; the tracked b̿_e goes in its slot, and every untracked slot (b⃛_o,
-        b⁗_e) gets the same stand-in belief:
-
-          - on the episode's first act (``is_first_act``), the game's
-            initial_state_distribution -- what every level is known to start from, even
-            after the communication that precedes that act;
-          - on every later act, a uniform belief over ALL the game's real states (terminal
-            ones included), i.e. assuming almost no knowledge of the dynamics.
-
-        Padded states get zero probability in either stand-in.
+        ``U`` is ``initial_state_distribution`` on an episode's first act and uniform over
+        all real states afterwards (never substituting a lower tracked level).
         """
         num_states = game_params.transition.shape[0]
         real_states = (jnp.arange(num_states) < game_params.num_states).astype(jnp.float32)
-        untracked_belief = distrax.Categorical(
-            probs=jnp.where(is_first_act, game_params.initial_state_distribution, real_states / real_states.sum())
-        )
-        ego_action_as_they_predict = self.policy_bundle(game_type, role, second_order_ego_estimate, untracked_belief)
-        other_action_as_they_think_we_predict = self.policy_bundle(game_type, 1 - role, untracked_belief, untracked_belief)
-        return ego_action_as_they_predict, other_action_as_they_think_we_predict
+        stand_in = jnp.where(is_first_act, game_params.initial_state_distribution, real_states / real_states.sum())
+        partner_predicted_ego_action = self.policy_bundle(game_type, role, second_order_belief, stand_in)
+        second_order_partner_action = self.policy_bundle(game_type, 1 - role, stand_in, stand_in)
+        return partner_predicted_ego_action, second_order_partner_action
 
-    def _agent_belief_updates(self, game_type, role, ego_belief_probs, other_belief_estimate_probs, second_order_ego_estimate_probs, observation, action, is_first_act):
+    def _agent_belief_updates(self, game_type, role, ego_belief, partner_belief, second_order_belief, observation, action, is_first_act):
         """One agent's update of all three tracked levels (b_e, b̄_o, b̿_e) after an act.
 
-        Takes and returns raw [S] probs (the env's storage format); wraps them in
-        Categoricals here for the tools.belief_representations functions. Every update
-        reads the PREVIOUS values of all three levels.
-
-        Conditioned on the agent's environment (``game_type``, by gathering that game
-        type's params out of the stacked params -- the belief functions accept traced
-        params) and its ``role`` (passed as the traced ``ego_role``). The other agent's
-        action is unobserved, so the updates marginalize over it, predicting it with the
-        other role's Boltzmann policy at our estimates of its inputs, π_o(b̄_o, b̿_e).
-        Assumes dyadic games (other role = 1 - role). ``is_first_act`` (this act is the
-        episode's first) picks the stand-in for the untracked levels; see
-        _untracked_level_predictions.
-
-        Returns (new_true_belief_probs, new_other_estimate_probs, new_second_order_probs).
+        Takes and returns raw ``[S]`` probability vectors; every update reads the PREVIOUS
+        values of all three levels.
         """
-        # This game type's (unstacked) params; game_type may be traced.
         game_params = jax.tree.map(lambda leaf: leaf[game_type], self.all_env_parameters)
-        ego_belief = distrax.Categorical(probs=ego_belief_probs)
-        other_belief_estimate = distrax.Categorical(probs=other_belief_estimate_probs)
-        second_order_ego_estimate = distrax.Categorical(probs=second_order_ego_estimate_probs)
 
-        # Their action at the act, as we predict it: their policy at their inputs as we
-        # estimate them -- their belief (b̄_o) and their estimate of ours (b̿_e).
-        other_action_as_we_predict = self.policy_bundle(game_type, 1 - role, other_belief_estimate, second_order_ego_estimate)
-        ego_action_as_they_predict, other_action_as_they_think_we_predict = self._untracked_level_predictions(
-            game_type, role, game_params, second_order_ego_estimate, is_first_act
+        predicted_partner_action = self.policy_bundle(game_type, 1 - role, partner_belief, second_order_belief)
+        partner_predicted_ego_action, second_order_partner_action = self._untracked_level_predictions(
+            game_type, role, game_params, second_order_belief, is_first_act
         )
 
-        new_true = update_with_observation_only(
+        new_ego = update_ego_belief(
             game_params,
             ego_belief=ego_belief,
-            ego_observation=observation,
-            ego_action_tminus1=action,
-            other_action_as_we_predict=other_action_as_we_predict,
-            ego_role=role,
-        )
-        new_estimate = update_other_belief_estimate_with_observation_only(
-            game_params,
-            ego_belief=ego_belief,
-            other_belief_estimate=other_belief_estimate,
             ego_observation=observation,
             ego_action=action,
-            other_action_as_we_predict=other_action_as_we_predict,
+            predicted_partner_action=predicted_partner_action,
             ego_role=role,
-            ego_action_as_they_predict=ego_action_as_they_predict,
         )
-        new_second_order = update_second_order_ego_estimate_with_observation_only(
+        new_partner = update_partner_belief(
             game_params,
             ego_belief=ego_belief,
-            other_belief_estimate=other_belief_estimate,
-            second_order_ego_estimate=second_order_ego_estimate,
+            partner_belief=partner_belief,
             ego_observation=observation,
             ego_action=action,
-            other_action_as_we_predict=other_action_as_we_predict,
+            predicted_partner_action=predicted_partner_action,
             ego_role=role,
-            ego_action_as_they_predict=ego_action_as_they_predict,
-            other_action_as_they_think_we_predict=other_action_as_they_think_we_predict,
+            partner_predicted_ego_action=partner_predicted_ego_action,
         )
-        return new_true.probs, new_estimate.probs, new_second_order.probs
+        new_second_order = update_second_order_belief(
+            game_params,
+            ego_belief=ego_belief,
+            partner_belief=partner_belief,
+            second_order_belief=second_order_belief,
+            ego_observation=observation,
+            ego_action=action,
+            predicted_partner_action=predicted_partner_action,
+            ego_role=role,
+            partner_predicted_ego_action=partner_predicted_ego_action,
+            second_order_partner_action=second_order_partner_action,
+        )
+        return new_ego, new_partner, new_second_order
 
     def _speakers_and_listeners(self, state: StackedSignificationState):
         """This round's speakers and listeners, each a ``[num_agents]`` bool mask.
@@ -406,14 +365,10 @@ class StackedSignificationDecPOMDP:
         action_key, transition_key, obs_key = jax.random.split(key, 3)
 
         # 1. Each agent samples an action from its Boltzmann policy at (b_e, b̄_o).
-        #    vmap because the bundle dispatches on a scalar (game_type, role).
-        def sample_action(game_type, role, belief_probs, estimate_probs, k):
-            policy = self.policy_bundle(game_type, role, distrax.Categorical(probs=belief_probs), distrax.Categorical(probs=estimate_probs))
-            return policy.sample(seed=k)
-
-        agent_actions = jax.vmap(sample_action)(
-            agent_game_types, agent_role_assignment, true_agent_belief_states, estimate_of_partner, jax.random.split(action_key, self.num_agents)
-        )  # [num_agents]
+        action_probs = jax.vmap(self.policy_bundle)(
+            agent_game_types, agent_role_assignment, true_agent_belief_states, estimate_of_partner
+        )  # [num_agents, A]
+        agent_actions = _sample_probs(action_key, action_probs)  # [num_agents]
 
         # 2. Assemble per-game joint actions in canonical (role 0, role 1) order.
         game_actions_by_role = agent_actions[game_role_to_agent]  # [num_games, num_roles]
@@ -421,9 +376,7 @@ class StackedSignificationDecPOMDP:
 
         # 3. Transition each game (gathers index the stacked params by per-game type).
         next_state_probs = self.all_env_parameters.transition[game_types_per_game, game_states, joint_a0, joint_a1]  # [num_games, S]
-        game_next_states = jax.vmap(lambda probs, k: distrax.Categorical(probs=probs).sample(seed=k))(
-            next_state_probs, jax.random.split(transition_key, num_games)
-        )  # [num_games]
+        game_next_states = _sample_probs(transition_key, next_state_probs)  # [num_games]
 
         # 3b. Gather each game's per-role reward R_i(s, a0, a1, s') from the stacked
         # reward tensor [num_game_types, num_roles, S, A, A, S], then scatter to agents.
@@ -440,9 +393,7 @@ class StackedSignificationDecPOMDP:
         # 4. Sample the joint observation and split it into the two roles' observations.
         obs_probs = self.all_env_parameters.observation[game_types_per_game, game_next_states, joint_a0, joint_a1]  # [num_games, O, O]
         num_obs = obs_probs.shape[-1]
-        flat_obs = jax.vmap(lambda probs, k: distrax.Categorical(probs=probs.reshape(-1)).sample(seed=k))(
-            obs_probs, jax.random.split(obs_key, num_games)
-        )  # [num_games]
+        flat_obs = _sample_probs(obs_key, obs_probs.reshape(num_games, -1))  # [num_games]
         game_obs_by_role = jnp.stack([flat_obs // num_obs, flat_obs % num_obs], axis=1)  # [num_games, num_roles]
         agent_observations = game_obs_by_role[agent_game_assignment, agent_role_assignment]  # [num_agents]
 
@@ -825,11 +776,8 @@ class StackedSignificationDecPOMDP:
         agent_initial_belief_states = self.all_env_parameters.initial_state_distribution[agent_game_types]
 
         # Sample each game's true initial world state from its initial-state dist.
-        num_games = game_types_per_game.shape[0]
         init_state_dists = self.all_env_parameters.initial_state_distribution[game_types_per_game]
-        game_states = jax.vmap(lambda probs, k: distrax.Categorical(probs=probs).sample(seed=k))(
-            init_state_dists, jax.random.split(state_key, num_games)
-        )
+        game_states = _sample_probs(state_key, init_state_dists)
 
         true_agent_belief_states = agent_initial_belief_states
         estimated_agent_belief_states = agent_initial_belief_states     # NOTE: This is also subject to change, we may want to seed priors on estimates of belief states

@@ -1,8 +1,7 @@
-"""Guessing game: a stripped-down DecPOMDP defined as a FlexibleEnvParams spec.
+"""Guessing game: a stripped-down DecPOMDP defined as a GameParams spec.
 
 This module holds the guessing game's *definition* — the eager tensor builders,
-the per-role Q functions, and ``guessing_game_spec`` (an EnvSpec). The
-generic runtime lives in envs/flexible_env.py (FlexibleEnv); assembly across
+the per-role Q functions, and ``guessing_game_spec`` (an EnvSpec). Assembly across
 game types lives in envs/env_assembly.py.
 
 Q&A
@@ -30,17 +29,17 @@ A: Yes. Each observed symbol k rules out state k, so after seeing both non-true
 """
 
 import jax
-import distrax
 import jax.numpy as jnp
 import numpy as np
 
-from envs.flexible_env import FlexibleEnvParams, GameSpec
+from envs.flexible_env import GameParams, GameSpec
 
 # Rewards (shared by both agents). build_reward_tensor and presser_q_function both read
 # these, so the hand-derived Q stays in step with the tensor.
 CORRECT_PRESS_REWARD = 1.0  # pressing the button matching the state (then the game ends)
 WRONG_PRESS_REWARD = -1.0  # pressing any other referent button (the state stays put)
 WAIT_REWARD = -0.1  # the wait action (the last action)
+
 
 def build_transition_tensor(num_states, num_actions, done_state):
     """T(s' | s, a0, a1), shape [S, A, A, S].
@@ -123,13 +122,13 @@ NUM_REFERENTS = 3
 _OTHER_REFERENTS = jnp.array([[1, 2], [0, 2], [0, 1]])
 
 
-def _nan_tripwire(ego_belief: distrax.Categorical, other_belief_estimate: distrax.Categorical):
+def _nan_tripwire(ego_belief: jnp.ndarray, partner_belief: jnp.ndarray):
     """0, or NaN if either belief is NaN.
 
     Added to Q values that do not read every belief, so a NaN belief still yields a NaN
     policy instead of a healthy-looking one.
     """
-    return 0.0 * (ego_belief.probs.sum() + other_belief_estimate.probs.sum())
+    return 0.0 * (ego_belief.sum() + partner_belief.sum())
 
 
 def presser_q_function(discount_factor: float):
@@ -177,8 +176,7 @@ def presser_q_function(discount_factor: float):
     horizon); both are deliberate approximations.
 
     Returns:
-        q_function(ego_belief, other_belief_estimate) -> [4] values, for buttons 0-2
-        then wait.
+        q_function(ego_belief, partner_belief) -> [4] values, for buttons 0-2 then wait.
     """
     gamma = discount_factor
     wait_until_resolved = (WAIT_REWARD + gamma / 2 * CORRECT_PRESS_REWARD) / (1 - gamma / 2)
@@ -187,29 +185,26 @@ def presser_q_function(discount_factor: float):
         press_likelier = jnp.maximum(a, b) * CORRECT_PRESS_REWARD + jnp.minimum(a, b) * (WRONG_PRESS_REWARD + gamma * CORRECT_PRESS_REWARD)
         return jnp.maximum(press_likelier, (a + b) * wait_until_resolved)
 
-    def q_function(ego_belief: distrax.Categorical, other_belief_estimate: distrax.Categorical) -> jnp.ndarray:
-        p = ego_belief.probs[:NUM_REFERENTS]  # referent weights; done mass drops out
+    def q_function(ego_belief: jnp.ndarray, partner_belief: jnp.ndarray) -> jnp.ndarray:
+        p = ego_belief[:NUM_REFERENTS]  # referent weights; done mass drops out
         p_i, p_j = p[_OTHER_REFERENTS[:, 0]], p[_OTHER_REFERENTS[:, 1]]  # [3]: survivors if button k is wrong
-        # Ṽ₂ of the two referents other than k. Indexed by k it serves the presses; indexed
-        # by the ruled-out symbol o it serves the wait.
         survivors_value = two_referent_value(p_i, p_j)  # [3]
 
         press = p * CORRECT_PRESS_REWARD + (p_i + p_j) * (WRONG_PRESS_REWARD + gamma / 2 * CORRECT_PRESS_REWARD) + gamma / 2 * survivors_value
         wait = p.sum() * WAIT_REWARD + gamma / 2 * survivors_value.sum()
-        return jnp.append(press, wait) + _nan_tripwire(ego_belief, other_belief_estimate)
+        return jnp.append(press, wait) + _nan_tripwire(ego_belief, partner_belief)
 
     return q_function
 
 
-def observer_q_function(ego_belief: distrax.Categorical, other_belief_estimate: distrax.Categorical) -> jnp.ndarray:
+def observer_q_function(ego_belief: jnp.ndarray, partner_belief: jnp.ndarray) -> jnp.ndarray:
     """The observer's (role 1) Q function: the same value for every action.
 
     The observer's action is inert in T, O and R, so Q_1(b_e, b̄_o, a) does not depend on
-    a. Its level -- the team's value as seen from the observer's seat, which does depend
-    on b_e and b̄_o -- cancels out of a Boltzmann policy, so zeros are returned instead:
-    the policy is uniform at any β.
+    a. Its level cancels out of a Boltzmann policy, so zeros are returned: the policy is
+    uniform at any β.
     """
-    return jnp.zeros(4) + _nan_tripwire(ego_belief, other_belief_estimate)
+    return jnp.zeros(4) + _nan_tripwire(ego_belief, partner_belief)
 
 
 def guessing_game_spec(
@@ -221,21 +216,15 @@ def guessing_game_spec(
     discount_factor=0.9,
     inverse_temperature=10.0,
 ) -> GameSpec:
-    """EnvSpec for the guessing game: (FlexibleEnvParams, per-role Q functions, β).
-
-    ``discount_factor`` is the γ the presser's Q is solved under; ``inverse_temperature``
-    is the β of both roles' Boltzmann policies.
-    """
+    """EnvSpec for the guessing game: (GameParams, per-role Q functions, β)."""
     if (num_states, num_actions, num_observations, done_state) != (4, 4, 4, 3):
         raise NotImplementedError("the guessing game's Q functions are derived for 3 referents, a done state 3 and wait = action 3")
 
-    # Uniform prior over the non-terminal states. This is both the world's initial
-    # state distribution and every agent's initial belief -- there is no separate
-    # per-role prior; see FlexibleEnvParams.
+    # Uniform prior over the non-terminal states.
     nonterminal = jnp.ones(num_states).at[done_state].set(0.0)
     nonterminal = nonterminal / nonterminal.sum()
 
-    params = FlexibleEnvParams(
+    params = GameParams(
         transition=build_transition_tensor(num_states, num_actions, done_state),
         observation=build_observation_tensor(num_states, num_actions, num_observations, done_state),
         reward=build_reward_tensor(num_states, num_actions, num_agents, done_state),
@@ -247,8 +236,9 @@ def guessing_game_spec(
     q_functions = (presser_q_function(discount_factor), observer_q_function)
     return GameSpec(params=params, q_functions=q_functions, inverse_temperature=inverse_temperature)
 
+
 if __name__ == "__main__":
-    from tools.belief_representations import update_with_observation_and_joint_action
+    from tools.belief_representations import update_ego_belief_given_joint_action
 
     params = guessing_game_spec().params
 
@@ -258,32 +248,28 @@ if __name__ == "__main__":
     print(f"observation tensor shape [s', a0, a1, o0, o1]: {O.shape}")
     print(f"action-independent: {bool(np.allclose(O, O[:, :1, :1]))}")
     for s in range(O.shape[0]):
-        joint = O[s, 0, 0]  # action-independent, so any (a0, a1) slice is representative
+        joint = O[s, 0, 0]
         print(f"\ns'={s}{' (done)' if params.terminal_mask[s] else ''}   rows = o0 (agent 0), cols = o1 (agent 1)")
         print("         " + "".join(f"o1={j:<5}" for j in range(num_obs)))
         for i in range(num_obs):
             print(f"  o0={i}   " + "".join(f"{joint[i, j]:<8.3g}" for j in range(num_obs)))
 
     ### Demonstration: the presser learns the true state just by waiting ###
-    # Observations are stochastic but state-distinctive (state s never emits symbol
-    # s), so each observed symbol rules out one state. Once the presser has seen
-    # both non-true symbols, its belief collapses to certainty -- no communication
-    # needed. Here the presser repeatedly waits, observes, and updates its belief.
     true_state = 0
-    wait = int(params.num_actions) - 1  # the "wait" action
-    wait_joint_action = (wait, wait)  # presser waits; other agent inert
-    presser_obs_dist = params.observation[true_state, 0, 0].sum(axis=1)  # O(o | true_state)
+    wait = int(params.num_actions) - 1
+    wait_joint_action = (wait, wait)
+    presser_obs_logits = jnp.log(params.observation[true_state, 0, 0].sum(axis=1))
 
     print(f"\n=== Learning by waiting (presser, true state = {true_state}) ===")
-    belief = distrax.Categorical(probs=params.initial_state_distribution)
-    print(f"  start : belief = {belief.probs}")
+    belief = params.initial_state_distribution
+    print(f"  start : belief = {belief}")
     key = jax.random.key(0)
     for t in range(12):
         key, obs_key = jax.random.split(key)
-        observation = distrax.Categorical(probs=presser_obs_dist).sample(seed=obs_key)
-        belief = update_with_observation_and_joint_action(params, belief, observation, wait_joint_action, ego_role=0)
-        identified = bool(belief.probs[true_state] > 0.999)
+        observation = jax.random.categorical(obs_key, presser_obs_logits)
+        belief = update_ego_belief_given_joint_action(params, belief, observation, wait_joint_action, ego_role=0)
+        identified = bool(belief[true_state] > 0.999)
         note = "  <- identified the true state!" if identified else ""
-        print(f"  t={t:<2}: saw symbol {int(observation)} -> belief = {belief.probs}{note}")
+        print(f"  t={t:<2}: saw symbol {int(observation)} -> belief = {belief}{note}")
         if identified:
             break
