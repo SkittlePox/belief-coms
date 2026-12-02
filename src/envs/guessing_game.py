@@ -248,12 +248,9 @@ def guessing_game_spec(
     return GameSpec(params=params, q_functions=q_functions, inverse_temperature=inverse_temperature)
 
 if __name__ == "__main__":
-    from envs.flexible_env import FlexibleEnv
     from tools.belief_representations import update_with_observation_and_joint_action
 
     params = guessing_game_spec().params
-    env = FlexibleEnv(params)
-    key = jax.random.key(10)
 
     ### Joint observation likelihoods O(o0, o1 | s') per state ###
     O = np.asarray(params.observation)
@@ -267,34 +264,13 @@ if __name__ == "__main__":
         for i in range(num_obs):
             print(f"  o0={i}   " + "".join(f"{joint[i, j]:<8.3g}" for j in range(num_obs)))
 
-    ### Basic environment loop with a random policy ###
-    for episode in range(3):
-        key, reset_key = jax.random.split(key)
-        env_state, observations = env.reset(reset_key)
-        print(f"\n=== Episode {episode} ===")
-        print(f"reset state: state_index={env_state.state_index} (optimal button action)")
-        print(f"initial obs (agent_0, agent_1): {observations}")
-
-        episode_return = 0.0
-        for t in range(5):
-            key, action_key, step_key = jax.random.split(key, 3)
-            agent_0_action = jax.random.randint(action_key, (), 0, env.num_actions)
-            joint_action = (agent_0_action, jnp.array(0))
-
-            env_state, next_obs, (r0, r1), done = env.step_env(step_key, env_state, joint_action)
-            episode_return += float(r0)
-            print(f"  t={t}: action={int(agent_0_action)}, reward=({float(r0):.2f}, {float(r1):.2f}), " f"obs={next_obs}, done={bool(done)}")
-            if bool(done):
-                break
-        print(f"episode return: {episode_return:.2f}")
-
     ### Demonstration: the presser learns the true state just by waiting ###
     # Observations are stochastic but state-distinctive (state s never emits symbol
     # s), so each observed symbol rules out one state. Once the presser has seen
     # both non-true symbols, its belief collapses to certainty -- no communication
     # needed. Here the presser repeatedly waits, observes, and updates its belief.
     true_state = 0
-    wait = env.num_actions - 1  # the "wait" action
+    wait = int(params.num_actions) - 1  # the "wait" action
     wait_joint_action = (wait, wait)  # presser waits; other agent inert
     presser_obs_dist = params.observation[true_state, 0, 0].sum(axis=1)  # O(o | true_state)
 
