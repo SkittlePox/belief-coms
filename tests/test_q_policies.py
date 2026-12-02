@@ -138,7 +138,7 @@ def test_untracked_level_predictions(is_first_act):
     partner_predicted_ego_action = π_e(b̿_e, U), second_order_partner_action = π_o(U, U)."""
     harness = Harness.build()
     env = harness.env
-    params = jax.tree.map(lambda leaf: leaf[0], env.all_env_parameters)
+    params = jax.tree.map(lambda leaf: leaf[0], env.game_params)
     second_order = _probs([0.7, 0.2, 0.1, 0.0])
     stand_in = _probs([1 / 3, 1 / 3, 1 / 3, 0.0] if is_first_act else [0.25, 0.25, 0.25, 0.25])
     for role in (0, 1):
@@ -157,7 +157,7 @@ def test_untracked_presser_prediction_is_not_uniform_actions():
     """From the observer's seat, the presser's action as the presser thinks the observer
     predicts it is π_presser(U, U): mostly waiting, not uniform over actions."""
     env = Harness.build().env
-    params = jax.tree.map(lambda leaf: leaf[0], env.all_env_parameters)
+    params = jax.tree.map(lambda leaf: leaf[0], env.game_params)
     for is_first_act in (True, False):
         _, presser_prediction = env._untracked_level_predictions(0, 1, params, _probs([0.25] * 4), jnp.array(is_first_act))
         assert int(jnp.argmax(presser_prediction)) == WAIT
@@ -165,7 +165,7 @@ def test_untracked_presser_prediction_is_not_uniform_actions():
 
 
 def test_first_act_flag_reaches_the_untracked_predictions(monkeypatch):
-    """_step_underlying_env passes ``is_first_act`` down to _untracked_level_predictions."""
+    """_step_games passes ``is_first_act`` down to _untracked_level_predictions."""
     harness = Harness.build()
     env = harness.env
     real = env._untracked_level_predictions
@@ -180,17 +180,15 @@ def test_first_act_flag_reaches_the_untracked_predictions(monkeypatch):
     args = (
         jax.random.key(1),
         state.game_states,
-        state.game_roles,
-        state.true_agent_belief_states,
-        state.estimated_agent_belief_states,
-        state.second_order_agent_belief_estimates,
+        state.pairing,
+        state.beliefs,
     )
-    first = env._step_underlying_env(*args, jnp.asarray(0, dtype=jnp.int32))
-    later = env._step_underlying_env(*args, jnp.asarray(5, dtype=jnp.int32))
-    np.testing.assert_array_equal(first[5], later[5])  # same sampled actions
-    np.testing.assert_allclose(first[1], later[1])  # b_e
-    np.testing.assert_allclose(first[2], later[2])  # b̄_o
-    observers = np.asarray(state.game_roles.agent_role_assignment) == 1
+    _, first_beliefs, _, first_actions, _ = env._step_games(*args, jnp.asarray(0, dtype=jnp.int32))
+    _, later_beliefs, _, later_actions, _ = env._step_games(*args, jnp.asarray(5, dtype=jnp.int32))
+    np.testing.assert_array_equal(first_actions, later_actions)
+    np.testing.assert_allclose(first_beliefs.ego, later_beliefs.ego)
+    np.testing.assert_allclose(first_beliefs.partner, later_beliefs.partner)
+    observers = np.asarray(state.pairing.agent_role) == 1
     presser_ids = ~observers
-    np.testing.assert_allclose(np.asarray(first[3])[presser_ids], np.asarray(later[3])[presser_ids])  # observer's action is inert
-    assert not np.allclose(np.asarray(first[3])[observers], np.asarray(later[3])[observers])  # observer's b̿_e moved
+    np.testing.assert_allclose(np.asarray(first_beliefs.second_order)[presser_ids], np.asarray(later_beliefs.second_order)[presser_ids])
+    assert not np.allclose(np.asarray(first_beliefs.second_order)[observers], np.asarray(later_beliefs.second_order)[observers])

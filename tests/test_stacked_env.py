@@ -1,19 +1,23 @@
-"""Tests for StackedSignificationDecPOMDP (communication/stacked_signification_decpomdp.py):
-reset, policy dispatch, how each stage writes and routes its actions, the stage / round /
-act schedule, and episode boundaries.
-
-Run with::
-
-    uv run pytest tests/test_stacked_env.py
-"""
+"""Tests for SignificationEnv: reset, policy dispatch, holder-indexed belief & utterance
+routing on each stage, the stage / round / act schedule, and episode boundaries."""
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from communication.communication_scheme import a_to_b_scheme_fn, a_to_b_thrice_scheme_fn, b_to_a_scheme_fn
-from communication.game_role_assignment import simple_assignment_fn
-from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE, StackedSignificationDecPOMDP
+from communication.communication_scheme import (
+    a_to_b_schedule_fn,
+    a_to_b_thrice_schedule_fn,
+    b_to_a_schedule_fn,
+)
+from communication.game_role_assignment import random_pairing_fn
+from communication.stacked_signification_decpomdp import (
+    BELIEF_STAGE,
+    UTTERANCE_STAGE,
+    AgentBeliefs,
+    SignificationEnv,
+    StepActions,
+)
 from envs.env_assembly import assemble_environments, guessing_game_spec
 from envs.flexible_env import boltzmann_policy
 
@@ -22,34 +26,32 @@ NUM_AGENTS = 10
 
 @pytest.fixture(scope="module")
 def assembled():
-    """The stacked params + policy table for one game type (the guessing game)."""
     return assemble_environments([guessing_game_spec])
 
 
-def _env(assembled, communication_scheme_fn, **assignment_kwargs):
+def _env(assembled, schedule_fn, **pairing_kwargs):
     stacked_params, policy_bundle = assembled
-    return StackedSignificationDecPOMDP(
+    return SignificationEnv(
         num_agents=NUM_AGENTS,
-        all_env_parameters=stacked_params,
+        game_params=stacked_params,
         policy_bundle=policy_bundle,
-        assignment_fn=simple_assignment_fn(num_agents=NUM_AGENTS, **assignment_kwargs),
-        communication_scheme_fn=communication_scheme_fn,
-        utterance_action_dim=3,
+        pairing_fn=random_pairing_fn(num_agents=NUM_AGENTS, **pairing_kwargs),
+        schedule_fn=schedule_fn,
+        utterance_dim=3,
     )
 
 
 def _skewed(beliefs, state_index, amount):
-    """A valid (full-support) belief distinct from ``beliefs``: extra mass on one state."""
     skewed = beliefs.at[:, state_index].add(amount)
     return skewed / skewed.sum(axis=-1, keepdims=True)
 
 
 def _schedule(state):
     return (
-        int(state.dialog.communicative_round_stage),
-        int(state.dialog.communication_round_iterator),
-        int(state.game_counters.underlying_env_timestep),
-        int(state.dialog.cumulative_stage_count),
+        int(state.dialog.stage),
+        int(state.dialog.round_idx),
+        int(state.counters.act_step),
+        int(state.dialog.total_stages),
     )
 
 
@@ -57,25 +59,20 @@ def _schedule(state):
 
 
 def test_reset_starts_on_the_utterance_stage(assembled):
-    """Reset takes no env step and starts on the utterance stage, whose obs has every
-    belief level but NaN utterances (nothing to hear yet)."""
-    env = _env(assembled, b_to_a_scheme_fn, game_type_id=0)
-    state, (beliefs, estimates, second_order, utterances) = env.reset(jax.random.key(0))
+    env = _env(assembled, b_to_a_schedule_fn, game_type_id=0)
+    state, obs = env.reset(jax.random.key(0))
 
-    assert jnp.all(jnp.isnan(utterances)), "utterance-stage obs NaNs the utterances"
-    assert not jnp.any(jnp.isnan(beliefs))
-    assert not jnp.any(jnp.isnan(estimates))
-    assert not jnp.any(jnp.isnan(second_order))
-    assert state.game_counters.underlying_env_timestep == 0, "reset takes no env step"
-    assert state.dialog.communication_round_iterator == 0, "round cursor starts at 0"
-    assert state.dialog.communicative_round_stage == UTTERANCE_STAGE
+    assert jnp.all(jnp.isnan(obs.heard_utterance)), "utterance-stage obs NaNs heard_utterance"
+    assert not jnp.any(jnp.isnan(obs.beliefs.ego))
+    assert not jnp.any(jnp.isnan(obs.beliefs.partner))
+    assert not jnp.any(jnp.isnan(obs.beliefs.second_order))
+    assert state.counters.act_step == 0
+    assert state.dialog.round_idx == 0
+    assert state.dialog.stage == UTTERANCE_STAGE
 
 
 def test_policies_dispatch_by_game_type_and_role(assembled):
-    """Beliefs are routed through the (game_type, role) Q function and its Boltzmann policy.
-    The presser's Q is the guessing game's presser Q; the observer's action is inert, so its
-    policy is uniform."""
-    env = _env(assembled, b_to_a_scheme_fn, game_type_id=0)
+    env = _env(assembled, b_to_a_schedule_fn, game_type_id=0)
     guessing_game = guessing_game_spec()
     ego_belief = jnp.array([0.6, 0.3, 0.1, 0.0])
     partner_belief = jnp.array([0.2, 0.2, 0.6, 0.0])
@@ -93,146 +90,138 @@ def test_policies_dispatch_by_game_type_and_role(assembled):
 
 @pytest.fixture(scope="module")
 def first_round(assembled):
-    """The first round (utterance stage, then belief stage) of a_to_b_thrice, whose first
-    belief stage does not act, with a distinct valid value for every action input.
-
-    Role 0 speaks. Every agent "says" all-ones; the listeners adopt a full-support belief (a
-    certain-but-wrong one would make the next observation impossible, and the observation
-    update NaNs by design). The estimates are valid beliefs (the act marginalizes the
-    partner's action through them) skewed apart so their wiring is visible.
-    """
-    env = _env(assembled, a_to_b_thrice_scheme_fn, game_type_id=0)
+    """First round (utterance stage, then belief stage) of a_to_b_thrice (no act)."""
+    env = _env(assembled, a_to_b_thrice_schedule_fn, game_type_id=0)
     s0, _ = env.reset(jax.random.key(2))
-    beliefs = s0.true_agent_belief_states
-    actions = dict(
-        utt=jnp.ones((NUM_AGENTS, env.utterance_action_dim)),
-        other_est=_skewed(beliefs, 0, 0.5),  # speakers' estimates of their listeners
-        speaker_self_est=_skewed(beliefs, 0, 1.5),  # speakers' b̿_e
-        valid_belief=jnp.tile(jnp.array([0.5, 0.25, 0.25, 0.0]), (NUM_AGENTS, 1)),  # listeners' new b_e
-        speaker_est=_skewed(beliefs, 1, 0.5),  # listeners' estimates of their speakers
-        self_est=_skewed(beliefs, 2, 0.5),  # listeners' b̿_e
+    prior = s0.beliefs.ego
+    step_actions = StepActions(
+        utterances=jnp.ones((NUM_AGENTS, env.utterance_dim)),
+        speaker_partner_belief=_skewed(prior, 0, 0.5),
+        speaker_second_order_belief=_skewed(prior, 0, 1.5),
+        listener_beliefs=AgentBeliefs(
+            ego=jnp.tile(jnp.array([0.5, 0.25, 0.25, 0.0]), (NUM_AGENTS, 1)),
+            partner=_skewed(prior, 1, 0.5),
+            second_order=_skewed(prior, 2, 0.5),
+        ),
     )
-    step_args = tuple(actions[k] for k in ("utt", "other_est", "speaker_self_est", "valid_belief", "speaker_est", "self_est"))
-    after_utt, after_utt_obs, after_utt_rewards, _, _ = env.step_env(jax.random.key(0), s0, *step_args)
-    after_belief, _, _, _, _ = env.step_env(jax.random.key(1), after_utt, *step_args)
-    role0 = s0.game_roles.agent_role_assignment == 0
+    after_utt, after_utt_obs, after_utt_rewards, after_utt_done, _ = env.step(jax.random.key(0), s0, step_actions)
+    after_belief, _, _, after_belief_done, _ = env.step(jax.random.key(1), after_utt, step_actions)
+    role0 = s0.pairing.agent_role == 0
     return dict(
         env=env,
         s0=s0,
+        step_actions=step_actions,
         after_utt=after_utt,
         after_utt_obs=after_utt_obs,
         after_utt_rewards=after_utt_rewards,
+        after_utt_done=after_utt_done,
         after_belief=after_belief,
-        step_args=step_args,
+        after_belief_done=after_belief_done,
         role0=role0,
         role1=~role0,
-        partner=s0.game_roles.partner_agent,
-        **actions,
+        partner=s0.pairing.partner_agent,
     )
 
 
 def test_utterance_stage_delivers_only_the_speakers_utterances(first_round):
     r = first_round
-    assert jnp.all(jnp.isnan(r["after_utt_rewards"])), "a communication-only step returns a NaN (placeholder) reward"
-    assert jnp.array_equal(r["after_utt_rewards"], r["after_utt"].last_agent_rewards, equal_nan=True)
-    assert jnp.all(r["after_utt"].agent_utterance_actions_unrendered[r["role0"]] == 1.0)
-    assert jnp.all(jnp.isnan(r["after_utt"].agent_utterance_actions_unrendered[r["role1"]]))
+    assert not bool(r["after_utt_done"])
+    assert jnp.all(jnp.isnan(r["after_utt_rewards"]))
+    assert jnp.array_equal(r["after_utt_rewards"], r["after_utt"].last_rewards, equal_nan=True)
+    assert jnp.all(r["after_utt"].utterances[r["role0"]] == 1.0)
+    assert jnp.all(jnp.isnan(r["after_utt"].utterances[r["role1"]]))
 
 
-def test_belief_stage_obs_has_every_belief_level_and_the_partners_utterance(first_round):
-    """After the utterance stage, each agent observes its own belief levels and hears its
-    partner's utterance: listeners hear their speaker's ones, speakers their silent
-    listener's NaNs."""
+def test_belief_stage_obs_has_holder_beliefs_and_partners_utterance(first_round):
     r = first_round
-    beliefs, estimates, second_order, utterances = r["after_utt_obs"]
+    obs = r["after_utt_obs"]
     after_utt = r["after_utt"]
-    assert jnp.all(beliefs == after_utt.true_agent_belief_states)
-    assert jnp.all(estimates == after_utt.estimated_agent_belief_states[r["partner"]])
-    assert jnp.all(second_order == after_utt.second_order_agent_belief_estimates)
-    assert jnp.all(utterances[r["role1"]] == 1.0), "listeners hear their partner-speaker's utterance"
-    assert jnp.all(jnp.isnan(utterances[r["role0"]])), "speakers hear their (silent listener) partner"
+    assert jnp.all(obs.beliefs.ego == after_utt.beliefs.ego)
+    assert jnp.all(obs.beliefs.partner == after_utt.beliefs.partner)
+    assert jnp.all(obs.beliefs.second_order == after_utt.beliefs.second_order)
+    assert jnp.all(obs.heard_utterance[r["role1"]] == 1.0), "listeners hear their partner-speaker's utterance"
+    assert jnp.all(jnp.isnan(obs.heard_utterance[r["role0"]])), "speakers hear their silent listener's NaN"
 
 
-def test_utterance_stage_obs_routes_each_sender_its_receivers_estimate(first_round):
+def test_utterance_stage_obs_reads_holder_beliefs_directly(first_round):
     r = first_round
     s0 = r["s0"]
-    beliefs, estimates, second_order, utterances = r["env"].get_obs(jax.random.key(0), s0)
-    assert jnp.all(jnp.isnan(utterances)), "utterance-stage obs has no utterance to hear"
-    assert jnp.all(beliefs == s0.true_agent_belief_states), "beliefs[i] is agent i's own belief"
-    assert jnp.all(estimates == s0.estimated_agent_belief_states[r["partner"]]), "estimates[i] is about agent i's partner"
-    assert jnp.all(second_order == s0.second_order_agent_belief_estimates), "second-order estimates are agent i's own row"
+    obs = r["env"].get_obs(s0)
+    assert jnp.all(jnp.isnan(obs.heard_utterance))
+    assert jnp.all(obs.beliefs.ego == s0.beliefs.ego)
+    assert jnp.all(obs.beliefs.partner == s0.beliefs.partner)
+    assert jnp.all(obs.beliefs.second_order == s0.beliefs.second_order)
 
 
-def test_utterance_stage_records_the_speakers_estimates(first_round):
-    """The speakers' b̄_o are supplied by holder and stored by subject: the listeners' rows
-    take their speaker's row, the speakers' rows keep their prior estimate, and each speaker
-    gets its own estimate back in its own obs row. The speakers' b̿_e are stored by holder.
-    Nobody's true belief moves."""
+def test_utterance_stage_records_the_speakers_estimates_by_holder(first_round):
+    """Speakers update their own partner and second_order estimates; listeners' rows and
+    everyone's ego beliefs stay untouched."""
     r = first_round
-    s0, after_utt, partner, role0, role1 = r["s0"], r["after_utt"], r["partner"], r["role0"], r["role1"]
-    _, estimates_obs, _, _ = r["after_utt_obs"]
+    s0, after_utt, actions, role0, role1 = r["s0"], r["after_utt"], r["step_actions"], r["role0"], r["role1"]
 
-    assert jnp.all(after_utt.estimated_agent_belief_states[role1] == r["other_est"][partner][role1])
-    assert jnp.all(after_utt.estimated_agent_belief_states[role0] == s0.estimated_agent_belief_states[role0])
-    assert jnp.all(estimates_obs[role0] == r["other_est"][role0]), "round trip through get_obs"
-    assert jnp.all(after_utt.second_order_agent_belief_estimates[role0] == r["speaker_self_est"][role0])
-    assert jnp.all(after_utt.second_order_agent_belief_estimates[role1] == s0.second_order_agent_belief_estimates[role1])
-    assert jnp.all(after_utt.true_agent_belief_states == s0.true_agent_belief_states)
+    assert jnp.all(after_utt.beliefs.partner[role0] == actions.speaker_partner_belief[role0])
+    assert jnp.all(after_utt.beliefs.partner[role1] == s0.beliefs.partner[role1])
+    assert jnp.all(after_utt.beliefs.second_order[role0] == actions.speaker_second_order_belief[role0])
+    assert jnp.all(after_utt.beliefs.second_order[role1] == s0.beliefs.second_order[role1])
+    assert jnp.all(after_utt.beliefs.ego == s0.beliefs.ego)
 
 
-def test_belief_stage_applies_the_listeners_actions(first_round):
-    """The listeners adopt their new b_e; their b̄_o is stored under their speaker's subject
-    row; their b̿_e by holder. Everything the utterance stage wrote stays."""
+def test_belief_stage_applies_the_listeners_actions_by_holder(first_round):
+    """Listeners adopt their new (ego, partner, second_order) in their own rows; everything
+    the utterance stage wrote in the speakers' rows stays."""
     r = first_round
-    s0, after_belief, partner, role0, role1 = r["s0"], r["after_belief"], r["partner"], r["role0"], r["role1"]
+    s0, after_belief, actions, role0, role1 = r["s0"], r["after_belief"], r["step_actions"], r["role0"], r["role1"]
+    lb = actions.listener_beliefs
 
-    assert jnp.all(after_belief.true_agent_belief_states[role1] == r["valid_belief"][role1])
-    assert jnp.all(after_belief.true_agent_belief_states[role0] == s0.true_agent_belief_states[role0])
-    assert jnp.all(after_belief.estimated_agent_belief_states[role0] == r["speaker_est"][partner][role0])
-    assert jnp.all(after_belief.estimated_agent_belief_states[role1] == r["other_est"][partner][role1])
-    assert jnp.all(after_belief.second_order_agent_belief_estimates[role1] == r["self_est"][role1])
-    assert jnp.all(after_belief.second_order_agent_belief_estimates[role0] == r["speaker_self_est"][role0])
+    assert jnp.all(after_belief.beliefs.ego[role1] == lb.ego[role1])
+    assert jnp.all(after_belief.beliefs.ego[role0] == s0.beliefs.ego[role0])
+    assert jnp.all(after_belief.beliefs.partner[role1] == lb.partner[role1])
+    assert jnp.all(after_belief.beliefs.partner[role0] == actions.speaker_partner_belief[role0])
+    assert jnp.all(after_belief.beliefs.second_order[role1] == lb.second_order[role1])
+    assert jnp.all(after_belief.beliefs.second_order[role0] == actions.speaker_second_order_belief[role0])
 
 
 def test_the_act_runs_on_the_estimates_just_written(assembled):
-    """Under a_to_b (one round per block) the belief stage is the act. It runs on, and
-    reports as ``post_comm_estimated_beliefs``, the b̄_o as communication left them: the
-    listeners' rows from their speakers' utterance-stage estimates, the speakers' rows from
-    their listeners' belief-stage estimates."""
-    env = _env(assembled, a_to_b_scheme_fn, game_type_id=0)
-    state, _ = env.reset(jax.random.key(0))
-    beliefs = state.true_agent_belief_states
-    speakers = state.game_roles.agent_role_assignment == 0
-    partner = state.game_roles.partner_agent
-    about_listeners, about_speakers = _skewed(beliefs, 0, 0.5), _skewed(beliefs, 1, 0.5)
-    step_args = (jnp.ones((NUM_AGENTS, 3)), about_listeners, beliefs, beliefs, about_speakers, beliefs)
+    """Under a_to_b (one round per block) the belief stage is the act, and
+    ``info.post_comm_beliefs`` reports the holder-indexed beliefs as communication left them."""
+    env = _env(assembled, a_to_b_schedule_fn, game_type_id=0)
+    state, obs = env.reset(jax.random.key(0))
+    prior = state.beliefs.ego
+    speakers = state.pairing.agent_role == 0
+    speaker_est_of_listener = _skewed(prior, 0, 0.5)
+    listener_est_of_speaker = _skewed(prior, 1, 0.5)
+    step_actions = StepActions.passthrough(
+        obs,
+        jnp.ones((NUM_AGENTS, 3)),
+        speaker_partner_belief=speaker_est_of_listener,
+        listener_partner_belief=listener_est_of_speaker,
+    )
 
-    after_utt, *_ = env.step_env(jax.random.key(1), state, *step_args)
-    after_belief, _, _, _, post_comm_estimated = env.step_env(jax.random.key(2), after_utt, *step_args)
+    after_utt, *_ = env.step(jax.random.key(1), state, step_actions)
+    after_belief, _, _, _, info = env.step(jax.random.key(2), after_utt, step_actions)
 
-    assert int(after_belief.game_counters.underlying_env_timestep) == 1, "the belief stage acted"
-    expected = jnp.where(speakers[:, None], about_speakers[partner], about_listeners[partner])
-    assert jnp.all(post_comm_estimated == expected)
+    assert bool(info.acted)
+    assert int(after_belief.counters.act_step) == 1
+    expected_partner_est = jnp.where(speakers[:, None], speaker_est_of_listener, listener_est_of_speaker)
+    assert jnp.all(info.post_comm_beliefs.partner == expected_partner_est)
 
 
 # --- Schedule and episode boundaries ---------------------------------------------------------
 
 
 def test_a_to_b_thrice_cadence(assembled):
-    """a_to_b_thrice is a single 3-round block: each round is two step_env calls (utterance
-    then belief), so the round cursor walks 0,0,1,1,2,2 and the underlying env steps once,
-    on the third round's belief stage."""
-    env = _env(assembled, a_to_b_thrice_scheme_fn, game_type_id=0)
-    state, _ = env.reset(jax.random.key(0))
-    utterances = jnp.ones((NUM_AGENTS, env.utterance_action_dim))
-    listener_beliefs = jnp.zeros_like(state.true_agent_belief_states).at[:, 0].set(1.0)
-    estimate = _skewed(state.true_agent_belief_states, 0, 0.5)
+    env = _env(assembled, a_to_b_thrice_schedule_fn, game_type_id=0)
+    state, obs = env.reset(jax.random.key(0))
+    actions = StepActions.passthrough(
+        obs,
+        jnp.ones((NUM_AGENTS, env.utterance_dim)),
+        listener_ego_belief=jnp.zeros_like(state.beliefs.ego).at[:, 0].set(1.0),
+    )
 
     schedules = []
     for t in range(6):
-        state, *_ = env.step_env(jax.random.key(t), state, utterances, estimate, estimate, listener_beliefs, estimate, estimate)
+        state, *_ = env.step(jax.random.key(t), state, actions)
         schedules.append(_schedule(state))
-    # (stage, round, env timestep, stages so far) after each call.
     assert schedules == [
         (BELIEF_STAGE, 0, 0, 1),
         (UTTERANCE_STAGE, 1, 0, 2),
@@ -244,42 +233,44 @@ def test_a_to_b_thrice_cadence(assembled):
 
 
 def test_only_the_last_belief_stage_acts(first_round):
-    """Every communication-only step leaves the reward at NaN and the debug
-    actions/observations at the -1 sentinel; the act (step 5) records real ones, steps the
-    underlying env once, wraps the round cursor and keeps beliefs normalized."""
     r = first_round
     s = r["s0"]
     for t in range(6):
-        s, _, rewards, _, _ = r["env"].step_env(jax.random.key(t), s, *r["step_args"])
-        assert jnp.array_equal(rewards, s.last_agent_rewards, equal_nan=True), "step_env returns this step's reward"
+        s, _, rewards, _, info = r["env"].step(jax.random.key(t), s, r["step_actions"])
+        assert jnp.array_equal(rewards, s.last_rewards, equal_nan=True)
         if t < 5:
-            assert jnp.all(jnp.isnan(s.last_agent_rewards)), "no reward on communication-only steps"
-            assert jnp.all(s.last_agent_actions == -1), "no action on communication-only steps"
-            assert jnp.all(s.last_agent_observations == -1), "no observation on communication-only steps"
+            assert not bool(info.acted)
+            assert jnp.all(jnp.isnan(s.last_rewards))
+            assert jnp.all(s.last_actions == -1)
+            assert jnp.all(s.last_observations == -1)
         else:
-            assert jnp.all(s.last_agent_actions >= 0), "the act records real actions"
-            assert jnp.all(s.last_agent_observations >= 0), "the act records real observations"
+            assert bool(info.acted)
+            assert jnp.all(s.last_actions >= 0)
+            assert jnp.all(s.last_observations >= 0)
 
-    assert s.last_agent_rewards.shape == s.last_agent_actions.shape == s.last_agent_observations.shape == (NUM_AGENTS,)
-    assert int(s.game_counters.underlying_env_timestep) == 1, "one block (6 stages) == one env step"
-    assert int(s.dialog.communication_round_iterator) == 0, "cursor wrapped after the act"
-    assert int(s.dialog.communicative_round_stage) == UTTERANCE_STAGE, "back to utterance after the act"
-    assert jnp.allclose(s.true_agent_belief_states.sum(-1), 1.0), "the act keeps beliefs normalized"
+    assert s.last_rewards.shape == s.last_actions.shape == s.last_observations.shape == (NUM_AGENTS,)
+    assert int(s.counters.act_step) == 1
+    assert int(s.dialog.round_idx) == 0
+    assert int(s.dialog.stage) == UTTERANCE_STAGE
+    assert jnp.allclose(s.beliefs.ego.sum(-1), 1.0)
 
 
-def test_episode_boundary_resets_the_per_episode_counters(assembled):
-    """Horizon = 2 underlying steps; b_to_a is one round per block, so an act every 2
-    step_env calls and a boundary every 4."""
-    env = _env(assembled, b_to_a_scheme_fn, underlying_env_steps_per_episode=2)
-    state, _ = env.reset(jax.random.key(7))
-    utterances = jnp.ones((NUM_AGENTS, 3))
-    listener_beliefs = jnp.zeros_like(state.true_agent_belief_states).at[:, 0].set(1.0)
-    estimate = _skewed(state.true_agent_belief_states, 0, 0.5)
-    assert int(state.game_counters.episode_index) == 0 and int(state.game_counters.episode_horizon) == 2
+def test_episode_boundary_resets_the_per_episode_counters_and_sets_done(assembled):
+    env = _env(assembled, b_to_a_schedule_fn, acts_per_episode=2)
+    state, obs = env.reset(jax.random.key(7))
+    actions = StepActions.passthrough(
+        obs,
+        jnp.ones((NUM_AGENTS, 3)),
+        listener_ego_belief=jnp.zeros_like(state.beliefs.ego).at[:, 0].set(1.0),
+    )
+    assert int(state.counters.episode_idx) == 0 and int(state.counters.acts_per_episode) == 2
 
+    dones = []
     for t in range(4):
-        state, *_ = env.step_env(jax.random.key(100 + t), state, utterances, estimate, estimate, listener_beliefs, estimate, estimate)
+        state, _, _, done, _ = env.step(jax.random.key(100 + t), state, actions)
+        dones.append(bool(done))
 
-    assert int(state.game_counters.episode_index) == 1, "a new episode began at the horizon"
-    assert int(state.game_counters.underlying_env_timestep) == 0, "per-episode env timestep reset at the boundary"
-    assert int(state.game_counters.cumulative_env_timestep) == 2, "cumulative env timestep keeps counting"
+    assert dones == [False, False, False, True]
+    assert int(state.counters.episode_idx) == 1
+    assert int(state.counters.act_step) == 0
+    assert int(state.counters.total_acts) == 2
