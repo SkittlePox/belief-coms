@@ -9,7 +9,8 @@ Units of time (smallest to largest)
   ACT:     One step of the underlying dyadic DecPOMDP games, taken on a block's final
            belief stage (followed by Bayesian observation updates of all three belief levels).
   EPISODE: ``acts_per_episode`` acts; reaching the horizon triggers ``pairing_fn`` to
-           re-pair agents and resample initial game states and prior beliefs.
+           re-pair agents, sample fresh initial game states and reset observations, and
+           initialize beliefs from those observations.
 
 Belief storage (holder-indexed everywhere)
 ------------------------------------------
@@ -24,6 +25,16 @@ Observations (``AgentObs``) and step inputs (``StepActions``) use the exact same
 indexing, so ``get_obs``, communication updates, and ``_step_games`` require zero partner
 gathers on beliefs; only utterance delivery routes ``state.utterances[partner_agent]`` from
 speaker to listener.
+
+Silent rows & terminated games
+------------------------------
+  - Silent utterance rows in ``state.utterances`` and ``obs.heard_utterance`` carry finite
+    ``0.0`` values (so vmapped networks never see NaNs on inactive rows), paired with
+    explicit boolean ``state.has_utterance`` and ``obs.has_utterance`` masks so ``0.0`` is
+    never ambiguous with a genuine all-zero utterance.
+  - Games run in lockstep up to ``acts_per_episode``, but once a game enters a terminal
+    state (``terminal_mask == 1``), ``_speakers_and_listeners`` and ``acting_agents`` mask
+    both of its agents out of communication until the next episode begins.
 """
 
 from __future__ import annotations
@@ -38,6 +49,9 @@ import jax.numpy as jnp
 from flax import struct
 
 from games.belief_updates import (
+    initial_belief,
+    initial_partner_belief,
+    initial_second_order_belief,
     update_ego_belief,
     update_partner_belief,
     update_second_order_belief,
@@ -67,15 +81,16 @@ class AgentObs(NamedTuple):
     """Per-agent observation returned by ``SignificationEnv.get_obs(state)`` (by holder)."""
 
     beliefs: AgentBeliefs  # each [num_agents, S]
-    heard_utterance: chex.Array  # [num_agents, utterance_dim]; NaN on utterance stage or silent partner
+    heard_utterance: chex.Array  # [num_agents, utterance_dim]; 0.0 wherever has_utterance is False
+    has_utterance: chex.Array  # [num_agents] bool: True on belief stages when active partner spoke
 
 
 class StepActions(NamedTuple):
     """Action bundle consumed by ``SignificationEnv.step`` (every field by holder).
 
-    Utterance stage reads speakers' rows of ``utterances``, ``speaker_partner_belief``,
+    Utterance stage reads active speakers' rows of ``utterances``, ``speaker_partner_belief``,
     and ``speaker_second_order_belief``.
-    Belief stage reads listeners' rows of ``listener_beliefs``.
+    Belief stage reads active listeners' rows of ``listener_beliefs``.
     """
 
     utterances: chex.Array  # [num_agents, utterance_dim]
@@ -174,11 +189,12 @@ class SignificationState:
     pairing: PairingState
     counters: EpisodeCounters
 
-    utterances: chex.Array  # [num_agents, utterance_dim]: speakers' latest utterances (NaN otherwise)
+    utterances: chex.Array  # [num_agents, utterance_dim]: active speakers' utterances (0.0 otherwise)
+    has_utterance: chex.Array  # [num_agents] bool: True on active speakers' rows after utterance stage
     game_states: chex.Array  # [num_games]: true world state of each game
     beliefs: AgentBeliefs  # holder-indexed [num_agents, S] for (ego, partner, second_order)
 
-    last_rewards: chex.Array  # [num_agents]: game rewards on act stages, NaN otherwise
+    last_rewards: chex.Array  # [num_agents]: game rewards on act stages, 0.0 otherwise
     last_actions: chex.Array  # [num_agents]: game actions on act stages, -1 otherwise
     last_observations: chex.Array  # [num_agents]: game observations on act stages, -1 otherwise
 
@@ -205,14 +221,33 @@ class SignificationEnv:
         self.belief_dim = game_params.initial_state_distribution.shape[-1]
         self.num_game_types = game_params.transition.shape[0]
 
+    def _sample_observations(self, obs_key: chex.PRNGKey, pairing: PairingState, game_states: chex.Array, joint_a0, joint_a1) -> chex.Array:
+        """Sample joint observations ``O(o0, o1 | s, a0, a1)`` per game and scatter to ``[num_agents]``."""
+        num_games = game_states.shape[0]
+        obs_probs = self.game_params.observation[pairing.game_types, game_states, joint_a0, joint_a1]
+        num_obs = obs_probs.shape[-1]
+        flat_obs = _sample_probs(obs_key, obs_probs.reshape(num_games, -1))
+        game_obs_by_role = jnp.stack([flat_obs // num_obs, flat_obs % num_obs], axis=1)
+        return game_obs_by_role[pairing.agent_game, pairing.agent_role]
+
+    def _agent_initial_beliefs(self, game_type, role, observation) -> AgentBeliefs:
+        """Initialize one agent's ``(ego, partner, second_order)`` beliefs from its reset observation."""
+        single_game_params = jax.tree.map(lambda leaf: leaf[game_type], self.game_params)
+        return AgentBeliefs(
+            ego=initial_belief(single_game_params, observation, role),
+            partner=initial_partner_belief(single_game_params, observation, role),
+            second_order=initial_second_order_belief(single_game_params, observation, role),
+        )
+
     def _untracked_level_predictions(self, game_type, role, single_game_params, second_order_belief, is_first_act):
         """Action predictions reaching belief levels above b̿_e (untracked):
 
             partner_predicted_ego_action = π_e(b̿_e, U)
             second_order_partner_action  = π_o(U, U)
 
-        ``U`` is ``initial_state_distribution`` on an episode's first act and uniform over
-        all real states afterwards (never substituting a lower tracked level).
+        ``U`` is ``initial_state_distribution`` on an episode's first act (the prior marginal
+        before any transition can reach terminal states) and uniform over all real states
+        afterwards (never substituting a lower tracked level).
         """
         num_states = single_game_params.transition.shape[0]
         real_states = (jnp.arange(num_states) < single_game_params.num_states).astype(jnp.float32)
@@ -262,16 +297,25 @@ class SignificationEnv:
         )
         return new_ego, new_partner, new_second_order
 
+    def _in_active_game(self, state: SignificationState) -> chex.Array:
+        """``[num_agents]`` bool: True when agent i's game has not entered a terminal state."""
+        game_terminal = self.game_params.terminal_mask[state.pairing.game_types, state.game_states].astype(bool)
+        return ~game_terminal[state.pairing.agent_game]
+
     def _speakers_and_listeners(self, state: SignificationState):
-        """This round's speakers and listeners, each a ``[num_agents]`` bool mask."""
+        """This round's active speakers and listeners, each a ``[num_agents]`` bool mask.
+
+        Agents in games that have already reached a terminal state are masked out of both.
+        """
+        active_game = self._in_active_game(state)
         who_speaks_this_round = state.dialog.who_speaks[state.dialog.round_idx]  # [2]
         roles = state.pairing.agent_role  # [num_agents]
-        speaks = who_speaks_this_round[roles].astype(bool)
-        listens = who_speaks_this_round[1 - roles].astype(bool)
+        speaks = active_game & who_speaks_this_round[roles].astype(bool)
+        listens = active_game & who_speaks_this_round[1 - roles].astype(bool)
         return speaks, listens
 
     def acting_agents(self, state: SignificationState) -> chex.Array:
-        """``[num_agents]`` bool: speakers on an utterance stage, listeners on a belief stage."""
+        """``[num_agents]`` bool: active speakers on an utterance stage, active listeners on a belief stage."""
         speaks, listens = self._speakers_and_listeners(state)
         return jnp.where(state.dialog.stage == UTTERANCE_STAGE, speaks, listens)
 
@@ -279,13 +323,15 @@ class SignificationEnv:
     def get_obs(self, state: SignificationState) -> AgentObs:
         """Per-agent observation (all fields by holder).
 
-        Beliefs are read directly from ``state.beliefs``; ``heard_utterance`` gathers each
-        agent's partner row on belief stages and is NaN on utterance stages.
+        ``has_utterance`` is True only on belief stages for active listeners whose partner
+        spoke; ``heard_utterance`` carries ``0.0`` wherever ``has_utterance`` is False.
         """
-        on_utterance_stage = state.dialog.stage == UTTERANCE_STAGE
-        partner_utterances = state.utterances[state.pairing.partner_agent]
-        heard_utterance = jnp.where(on_utterance_stage, jnp.nan, partner_utterances)
-        return AgentObs(beliefs=state.beliefs, heard_utterance=heard_utterance)
+        _, listens = self._speakers_and_listeners(state)
+        on_belief_stage = state.dialog.stage == BELIEF_STAGE
+        partner = state.pairing.partner_agent
+        has_utterance = on_belief_stage & listens & state.has_utterance[partner]
+        heard_utterance = jnp.where(has_utterance[:, None], state.utterances[partner], 0.0)
+        return AgentObs(beliefs=state.beliefs, heard_utterance=heard_utterance, has_utterance=has_utterance)
 
     def _step_games(
         self,
@@ -296,7 +342,6 @@ class SignificationEnv:
         act_step: chex.Array,
     ):
         """Step every dyadic DecPOMDP game once and update all three belief levels."""
-        num_games = game_states.shape[0]
         game_types = pairing.game_types  # [num_games]
         agent_game = pairing.agent_game  # [num_agents]
         agent_role = pairing.agent_role  # [num_agents]
@@ -327,11 +372,7 @@ class SignificationEnv:
         agent_rewards = game_rewards[agent_game, agent_role]  # [num_agents]
 
         # 4. Sample joint observations and scatter to agents.
-        obs_probs = self.game_params.observation[game_types, game_next_states, joint_a0, joint_a1]
-        num_obs = obs_probs.shape[-1]
-        flat_obs = _sample_probs(obs_key, obs_probs.reshape(num_games, -1))
-        game_obs_by_role = jnp.stack([flat_obs // num_obs, flat_obs % num_obs], axis=1)
-        agent_observations = game_obs_by_role[agent_game, agent_role]  # [num_agents]
+        agent_observations = self._sample_observations(obs_key, pairing, game_next_states, joint_a0, joint_a1)
 
         # 5. Per-agent observation update of (ego, partner, second_order) -- all by holder.
         next_ego, next_partner, next_second_order = jax.vmap(
@@ -395,10 +436,10 @@ class SignificationEnv:
         return jax.tree.map(lambda x: jnp.full_like(x, jnp.nan), like)
 
     def _step_utterance_stage(self, state: SignificationState, actions: StepActions):
-        """Utterance stage: speakers emit utterances and update their own b̄_o and b̿_e."""
+        """Utterance stage: active speakers emit utterances and update their own b̄_o and b̿_e."""
         speaks, _ = self._speakers_and_listeners(state)
 
-        utterances = jnp.where(speaks[:, None], actions.utterances, jnp.nan)
+        utterances = jnp.where(speaks[:, None], actions.utterances, 0.0)
         beliefs = AgentBeliefs(
             ego=state.beliefs.ego,
             partner=jnp.where(speaks[:, None], actions.speaker_partner_belief, state.beliefs.partner),
@@ -407,8 +448,9 @@ class SignificationEnv:
 
         next_state = state.replace(
             utterances=utterances,
+            has_utterance=speaks,
             beliefs=beliefs,
-            last_rewards=jnp.full((self.num_agents,), jnp.nan, dtype=jnp.float32),
+            last_rewards=jnp.zeros((self.num_agents,), dtype=jnp.float32),
             last_actions=-jnp.ones((self.num_agents,), dtype=jnp.int32),
             last_observations=-jnp.ones((self.num_agents,), dtype=jnp.int32),
         )
@@ -416,7 +458,7 @@ class SignificationEnv:
         return next_state, jnp.asarray(False), info
 
     def _step_belief_stage(self, act_key, boundary_key, state: SignificationState, actions: StepActions):
-        """Belief stage: listeners update (b_e, b̄_o, b̿_e); step games on final round."""
+        """Belief stage: active listeners update (b_e, b̄_o, b̿_e); step games on final round."""
         _, listens = self._speakers_and_listeners(state)
 
         acted = state.dialog.round_idx == state.dialog.num_rounds - 1
@@ -425,7 +467,7 @@ class SignificationEnv:
         next_act_step = state.counters.act_step + act_inc
         done = acted & (next_act_step >= state.counters.acts_per_episode)
 
-        # Listeners adopt their new (ego, partner, second_order) beliefs in their own rows.
+        # Active listeners adopt their new (ego, partner, second_order) beliefs in their own rows.
         post_comm_beliefs = jax.tree.map(
             lambda new, old: jnp.where(listens[:, None], new, old),
             actions.listener_beliefs,
@@ -439,7 +481,7 @@ class SignificationEnv:
             return (
                 state.game_states,
                 post_comm_beliefs,
-                jnp.full((self.num_agents,), jnp.nan, dtype=jnp.float32),
+                jnp.zeros((self.num_agents,), dtype=jnp.float32),
                 -jnp.ones((self.num_agents,), dtype=jnp.int32),
                 -jnp.ones((self.num_agents,), dtype=jnp.int32),
             )
@@ -466,7 +508,8 @@ class SignificationEnv:
         next_state = state.replace(
             pairing=next_pairing,
             counters=next_counters,
-            utterances=jnp.full_like(state.utterances, jnp.nan),
+            utterances=jnp.zeros_like(state.utterances),
+            has_utterance=jnp.zeros_like(state.has_utterance),
             game_states=next_game_states,
             beliefs=next_beliefs,
             last_rewards=rewards,
@@ -477,17 +520,18 @@ class SignificationEnv:
         return next_state, done, StepInfo(acted=acted, post_comm_beliefs=reported_post_comm)
 
     def _begin_episode(self, key: chex.PRNGKey, episode_idx: chex.Array):
-        """Pair agents for a fresh episode, sample initial game states, and seed prior beliefs."""
-        pairing_key, state_key = jax.random.split(key)
+        """Pair agents for a fresh episode, sample initial game states and reset observations,
+        and initialize all three belief levels from those observations."""
+        pairing_key, state_key, obs_key = jax.random.split(key, 3)
         route = self.pairing_fn(pairing_key, episode_idx)
         pairing = PairingState.from_pairing(route)
 
-        agent_game_types = pairing.game_types[pairing.agent_game]
-        prior_beliefs = self.game_params.initial_state_distribution[agent_game_types]
-        beliefs = AgentBeliefs(ego=prior_beliefs, partner=prior_beliefs, second_order=prior_beliefs)
-
         init_state_dists = self.game_params.initial_state_distribution[pairing.game_types]
         game_states = _sample_probs(state_key, init_state_dists)
+
+        init_observations = self._sample_observations(obs_key, pairing, game_states, 0, 0)
+        agent_game_types = pairing.game_types[pairing.agent_game]
+        beliefs = jax.vmap(self._agent_initial_beliefs)(agent_game_types, pairing.agent_role, init_observations)
 
         return pairing, game_states, beliefs, route.acts_per_episode
 
@@ -513,10 +557,11 @@ class SignificationEnv:
                 episode_idx=ep0,
                 acts_per_episode=acts_per_episode,
             ),
-            utterances=jnp.full((self.num_agents, self.utterance_dim), jnp.nan, dtype=jnp.float32),
+            utterances=jnp.zeros((self.num_agents, self.utterance_dim), dtype=jnp.float32),
+            has_utterance=jnp.zeros((self.num_agents,), dtype=bool),
             game_states=game_states,
             beliefs=beliefs,
-            last_rewards=jnp.full((self.num_agents,), jnp.nan, dtype=jnp.float32),
+            last_rewards=jnp.zeros((self.num_agents,), dtype=jnp.float32),
             last_actions=-jnp.ones((self.num_agents,), dtype=jnp.int32),
             last_observations=-jnp.ones((self.num_agents,), dtype=jnp.int32),
         )

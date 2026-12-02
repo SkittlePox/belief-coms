@@ -41,7 +41,7 @@ L0 pragmatic listener, `s0_primary/l0_pragmatic_listener.py`
 
 Observations (`AgentObs`), environment belief state (`AgentBeliefs`), and actions
 (`StepActions`) are **all indexed by holder** (row `i` = inside agent `i`'s head / emitted
-by agent `i`).
+by agent `i`). `obs.heard_utterance` is `0.0` whenever `obs.has_utterance[i]` is `False`.
 
 `StepActions` fields:
 - Utterance stage (read from speakers' rows):

@@ -12,15 +12,13 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (191: 119 belief-updates, 11 signification env, 5 signification harness, 30 Q
-  policies, 6 GAE, 4 PPO update, 12 agents, 4 communication-model contract).
+- Tests pass (206: 119 belief-updates, 13 signification env, 5 signification harness, 30 Q
+  policies, 18 GAE, 5 PPO update, 12 agents, 4 communication-model contract).
 - Package layout is organized as a strict DAG: `games` → `signification` → `agents` →
   `training` (plus `viz` for spline rendering and matplotlib plots).
 - `static` is currently the only wired `CommunicationModel`; the inferential networks in
   `agents/s0_primary/` and generalized RL/PPO utilities in `agents/rl/` are ready to wire.
-- Multi-round communication schedules still carry `NaN` reward placeholders on non-act
-  stages (B2), and belief-producing listeners must respect state-support invariants (D3 /
-  B5).
+- Belief-producing listeners must respect state-support invariants (D3 / B5).
 - The only registered game is the guessing game, a weak test of communication (D4).
 
 ---
@@ -30,8 +28,9 @@ IDs so they can be referenced in discussion; delete them when resolved.
 - **Belief levels.** Each agent holds `AgentBeliefs(ego, partner, second_order)` — `b_e`
   (own belief), `b̄_o` (estimate of its partner's belief) and `b̿_e` (estimate of its
   partner's estimate of it) — stored **by holder** everywhere as raw `[num_agents, S]`
-  probability arrays. All start at the game's `initial_state_distribution` and update from
-  observations at every act ([belief_updates.py](../src/games/belief_updates.py)).
+  probability arrays. At episode start, `_begin_episode` samples a joint reset observation
+  and initializes all three levels via `initial_*`, then updates them from observations at
+  every act ([belief_updates.py](../src/games/belief_updates.py)).
 - **Policies** are Boltzmann over hand-specified Q functions, π(a) ∝ exp(β·Q(b_e, b̄_o, a)).
   [spec.py](../src/games/spec.py) defines `GameParams`, `QFunction` and `GameSpec`;
   [assembly.py](../src/games/assembly.py) builds `BoltzmannPolicyBundle`. The guessing
@@ -45,8 +44,9 @@ IDs so they can be referenced in discussion; delete them when resolved.
   dispatches to `_step_utterance_stage` or `_step_belief_stage` (which also steps the
   underlying games and handles episode re-pairing on a block's final round) and returns
   `(next_state, obs, rewards, done, info)`. `get_obs(state)` returns
-  `AgentObs(beliefs, heard_utterance)` with `heard_utterance` set to `NaN` on utterance
-  stages and silent-partner rows.
+  `AgentObs(beliefs, heard_utterance, has_utterance)` with finite `0.0` in
+  `heard_utterance` wherever `~has_utterance`. Games that reach a terminal state stay in
+  lockstep `vmap` until `acts_per_episode`, with `acting_agents` masking their agents out.
 
 ---
 
@@ -74,26 +74,22 @@ what `train()` returns.
 
 See [src/agents/NOTES.md](../src/agents/NOTES.md) for `s0_primary/` and `StepActions`.
 Shared RL helpers live in `agents/rl/`:
-- [advantages.py](../src/agents/rl/advantages.py): `in_completed_episode`,
-  `decision_masks`, `masked_gae`, `utterance_gae`, `belief_gae`.
+- [advantages.py](../src/agents/rl/advantages.py): `GAEConfig` (`discount_mode="per_step"`
+  default or `"per_act"`), `in_completed_episode`, `decision_masks`, `masked_gae`,
+  `utterance_gae`, `belief_gae`.
 - [ppo_update.py](../src/agents/rl/ppo_update.py): `init_population`,
   `batched_train_states`, `execute_agents`, and `update_population` (supports custom
   `eval_fn` for composite actions, multi-network parameter trees and auxiliary losses).
 - [optimizer.py](../src/agents/rl/optimizer.py): `OptimizerConfig`.
 
-**B2. Multi-round schedules have no learning signal.** In e.g. `a_to_b_thrice`, non-final
-belief stages carry a `NaN` reward placeholder that is never filled in. In `masked_gae`
-([advantages.py](../src/agents/rl/advantages.py)) the `NaN` propagates backward across
-decision steps, and `_ppo_loss` `nan_to_num`s those advantages to `0`. Replacing the
-placeholder with `0.0` + `Trajectory.acted` and accumulating rewards across non-decision
-steps fixes both multi-round and alternating-role schedules.
-
 **D3. What is a listener belief action?** A listener whose adopted belief drops support on
 a non-ruled-out state triggers the env's `0/0 -> NaN` observation-update tripwire (B5),
-and a Dirichlet with concentration `< 1` on zero-support states yields `+inf` `log_prob`.
-New listener models (and how `L0PragmaticListener` maps inferred speaker beliefs onto the
-listener's own `b_e`) need a support-safe parameterization (e.g. likelihood-ratio update
-`normalize(b_e * L)` or support-restricted distribution).
+and any belief triple violating `supp(b_e) <= supp(b̄_o) <= supp(b̿_e)` triggers the same
+tripwire when marginalizing over partner branches. A Dirichlet with concentration `< 1` on
+zero-support states also yields `+inf` `log_prob`. New listener models (and how
+`L0PragmaticListener` maps inferred speaker beliefs onto the listener's own `b_e`) need a
+support-safe parameterization (e.g. likelihood-ratio update `normalize(b_e * L)` or
+support-restricted distribution).
 
 ---
 
@@ -103,14 +99,10 @@ listener's own `b_e`) need a support-safe parameterization (e.g. likelihood-rati
 adopts `actions.listener_beliefs.ego` verbatim; if a belief assigns exact zero mass to the
 true state, the next observation divides `0/0` and sets beliefs to `NaN` by design.
 
-**D1. Reset observations.** `SignificationEnv` emits no reset observation; every belief
-level starts at the prior. [belief_updates.py](../src/games/belief_updates.py) provides
-`initial_belief`, `initial_partner_belief` and `initial_second_order_belief`, which only
-the tests currently call. Either emit reset observations or drop the functions.
-
-**D5. Terminated games keep communicating.** A game in the guessing game's absorbing done
-state keeps running communication rounds until `acts_per_episode`. Rewards are 0 there,
-but those stages still enter training rollouts.
+**G6. Single-game-type episode pairings.** `random_pairing_fn` and `fixed_pairing_fn` in
+[pairing.py](../src/signification/pairing.py) assign one constant `game_type_id` across all
+dyadic games in an episode; multi-game-type sampling is deferred until additional games are
+added alongside the guessing game.
 
 ---
 

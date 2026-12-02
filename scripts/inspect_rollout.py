@@ -45,7 +45,7 @@ def run_rollout(config: ExperimentConfig, num_steps: int):
 
     init_carry = (model_state, env_state, obs, rollout_rng)
     trajectory, env_states = jax.device_get(scan(init_carry))
-    return jax.device_get(env_state), trajectory, env_states
+    return env, jax.device_get(env_state), trajectory, env_states
 
 
 def _vec(v, max_dims=None) -> str:
@@ -109,13 +109,13 @@ def _fmt_row(row, max_dims) -> str:
     return f"<{'x'.join(map(str, row.shape))} array, sum {row.sum():.1f}>"
 
 
-def print_step(t, prev, tr, post, max_vector_dims):
+def print_step(env, t, prev, tr, post, max_vector_dims):
     on_utterance_stage = int(tr.stage) == UTTERANCE_STAGE
     stage_name = "UTTERANCE" if on_utterance_stage else "BELIEF"
     round_idx = int(prev.dialog.round_idx)
     num_rounds = int(prev.dialog.num_rounds)
     pc, nc = prev.counters, post.counters
-    acted = bool((post.last_actions >= 0).any())
+    acted = bool(tr.acted)
 
     print(
         f"\n=== step {t} | {stage_name} stage | round {round_idx + 1}/{num_rounds} | "
@@ -127,12 +127,16 @@ def print_step(t, prev, tr, post, max_vector_dims):
     print(f"  game_states: {_vec(prev.game_states)} -> {_vec(post.game_states)}")
 
     who_speaks = np.asarray(prev.dialog.who_speaks[round_idx])
+    active_game = np.asarray(env._in_active_game(prev))
     p = prev.pairing
     for agent in range(tr.reward.shape[0]):
         role = int(p.agent_role[agent])
-        speaks = bool(who_speaks[role])
-        listens = bool(who_speaks[1 - role])
-        tag = "+".join(x for x, on in (("speaks", speaks), ("listens", listens)) if on) or "idle"
+        if not active_game[agent]:
+            tag = "terminated"
+        else:
+            speaks = bool(who_speaks[role])
+            listens = bool(who_speaks[1 - role])
+            tag = "+".join(x for x, on in (("speaks", speaks), ("listens", listens)) if on) or "idle"
         acting = "acting" if bool(tr.acting[agent]) else "not acting"
         print(
             f"  agent {agent} (game {int(p.agent_game[agent])}, role {role}, "
@@ -141,7 +145,13 @@ def print_step(t, prev, tr, post, max_vector_dims):
         for name, leaf in _record_entries(tr.record):
             print(f"      record {name}: {_fmt_row(leaf[agent], max_vector_dims)}")
         if on_utterance_stage:
-            print(f"      stored utterance {_vec(post.utterances[agent], max_vector_dims)}")
+            utt_str = _vec(post.utterances[agent], max_vector_dims) if bool(post.has_utterance[agent]) else "<silent>"
+            print(f"      stored utterance {utt_str}")
+        else:
+            partner = int(p.partner_agent[agent])
+            heard = bool(tr.acting[agent]) and bool(prev.has_utterance[partner])
+            heard_str = _vec(prev.utterances[partner], max_vector_dims) if heard else "<silent>"
+            print(f"      heard utterance  {heard_str}")
         print(
             f"      game: action {int(post.last_actions[agent])}   obs {int(post.last_observations[agent])}   "
             f"reward {tr.reward[agent]:.3f}"
@@ -161,12 +171,12 @@ def main(
     num_steps: int = 16,
     max_vector_dims: int = 6,
 ):
-    initial_state, trajectory, env_states = run_rollout(experiment_config, num_steps)
+    env, initial_state, trajectory, env_states = run_rollout(experiment_config, num_steps)
     print_initial_state(initial_state)
     prev = initial_state
     for t in range(num_steps):
         post = _at(env_states, t)
-        print_step(t, prev, _at(trajectory, t), post, max_vector_dims)
+        print_step(env, t, prev, _at(trajectory, t), post, max_vector_dims)
         prev = post
 
 

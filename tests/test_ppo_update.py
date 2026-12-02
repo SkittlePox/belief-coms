@@ -196,6 +196,25 @@ def test_aux_loss_trains_active_agents_and_respects_empty_mask():
     assert float(updated.params["w"][1]) == 2.0, "inactive agent did not move"
 
 
+def test_active_nan_is_not_masked_out_by_sanitizer():
+    """``_sanitize_inactive`` only scrubs off-mask steps; a real NaN on an active decision
+    step must propagate as NaN rather than being silently turned into 0.0."""
+    tx = OptimizerConfig(learning_rate=1e-2).build()
+    net = S0UtteranceAgentConfig(trunk_dims=(8,)).build(utterance_action_dim=UTTERANCE_DIM)
+    dummy = jnp.full((1, BELIEF_DIM), 1.0 / BELIEF_DIM)
+    ts = batched_train_states(net, tx, jax.random.key(5), 1, dummy)
+
+    bad_inputs = (jnp.full((2, 1, BELIEF_DIM), 0.25).at[0, 0, 0].set(jnp.nan),)
+    actions = jnp.zeros((2, 1, UTTERANCE_DIM))
+    z = jnp.zeros((2, 1))
+    decision_mask = jnp.array([[True], [False]])
+
+    _, metrics = update_population(
+        jax.random.key(6), ts, bad_inputs, actions, z, z, z, z, decision_mask, PPOConfig(update_epochs=1, num_minibatches=1)
+    )
+    assert np.isnan(metrics["total_loss"]), "active-step NaN must surface, never be hidden"
+
+
 def test_missing_apply_fn_and_eval_fn_raises():
     tx = OptimizerConfig().build()
     ts = init_population(lambda k: {"w": jnp.array(0.0)}, tx, jax.random.key(0), num_agents=1)

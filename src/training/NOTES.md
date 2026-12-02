@@ -20,9 +20,6 @@ and `agents/`.
 
 ## Future seam touchpoints (only when needed by `signification/` or `agents/`)
 
-- **`Trajectory.acted` (`rollout.py`):** thread `info.acted` onto `Trajectory` once
-  non-act rewards switch from `NaN` to `0.0` (fixing multi-round / alternating-role GAE,
-  B2 in `docs/codebase_overview.md`).
 - **Extra context for `model.act` (`rollout.py`):** currently passes `(rng, state, obs, stage)`;
   if a future model needs `acting` or `partner_agent` at `act` time, bundle them into a
   `StepContext` here.

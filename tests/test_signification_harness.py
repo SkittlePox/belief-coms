@@ -12,6 +12,7 @@ def test_reset_shapes_and_fixed_pairs():
     S = h.env.belief_dim
     assert obs.beliefs.ego.shape == obs.beliefs.partner.shape == obs.beliefs.second_order.shape == (4, S)
     assert obs.heard_utterance.shape == (4, h.env.utterance_dim)
+    assert obs.has_utterance.shape == (4,) and obs.has_utterance.dtype == np.bool_
     np.testing.assert_array_equal(partners(state), [1, 0, 3, 2])
     assert schedule(state) == (0, 0, 0, 0, 0, 0)
 

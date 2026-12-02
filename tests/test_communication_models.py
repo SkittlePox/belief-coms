@@ -114,7 +114,7 @@ def test_rollout_and_update_run_under_jit(model_config_cls):
         assert jnp.shape(value) == (), name
 
     assert isinstance(trajectory, Trajectory)
-    assert trajectory.stage.shape == trajectory.done.shape == (ROLLOUT_LENGTH,)
+    assert trajectory.stage.shape == trajectory.acted.shape == trajectory.done.shape == (ROLLOUT_LENGTH,)
     assert trajectory.acting.shape == trajectory.reward.shape == (ROLLOUT_LENGTH, NUM_AGENTS)
     for leaf in jax.tree.leaves(trajectory.record):
         assert leaf.shape[0] == ROLLOUT_LENGTH
@@ -143,7 +143,9 @@ def test_static_model_communication_moves_nothing():
         actions, _ = model.act(jax.random.key(2), state, obs, env_state.dialog.stage)
         env_state, obs, *_ = env.step(jax.random.key(3), env_state, actions)
         if int(env_state.dialog.stage) == BELIEF_STAGE:
+            np.testing.assert_array_equal(np.asarray(env_state.has_utterance), speakers)
             np.testing.assert_array_equal(np.asarray(env_state.utterances)[speakers], 0.25)
+            np.testing.assert_array_equal(np.asarray(env_state.utterances)[~speakers], 0.0)
 
     assert int(env_state.counters.act_step) == 0, "no act yet"
     for b_after, b_before in zip(env_state.beliefs, before.beliefs):

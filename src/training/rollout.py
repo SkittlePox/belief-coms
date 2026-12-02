@@ -25,10 +25,10 @@ def env_step(carry, _, env, model: CommunicationModel):
     acting = env.acting_agents(env_state)
 
     actions, record = model.act(act_rng, model_state, last_obs, stage)
-    env_state, next_obs, rewards, done, _info = env.step(step_rng, env_state, actions)
+    env_state, next_obs, rewards, done, info = env.step(step_rng, env_state, actions)
 
     carry = (model_state, env_state, next_obs, rng)
-    return carry, Trajectory(stage=stage, acting=acting, reward=rewards, done=done, record=record)
+    return carry, Trajectory(stage=stage, acting=acting, acted=info.acted, reward=rewards, done=done, record=record)
 
 
 def collect_rollout(model: CommunicationModel, model_state, env, env_state, last_obs, rng, num_steps):

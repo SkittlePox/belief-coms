@@ -1,7 +1,8 @@
 """Generalized Advantage Estimation (GAE) on the staged env, one decision stream at a time.
 
-A library for ``CommunicationModel.update`` implementations: a model calls ``masked_gae``
-once per network it trains with RL, on decision masks trimmed by ``in_completed_episode``.
+A library for ``CommunicationModel.update`` implementations: a model holds a ``GAEConfig``
+and calls ``utterance_gae`` / ``belief_gae`` (or ``masked_gae`` directly) once per network
+it trains with RL, on decision masks trimmed by ``in_completed_episode``.
 
 Truncation: train on completed episodes only
 --------------------------------------------
@@ -9,44 +10,37 @@ A rollout almost always ends partway through an episode, and the decisions in th
 unfinished episode have returns the rollout never sees. Rather than bootstrap them, we
 drop them: ``in_completed_episode`` keeps only the steps up to and including the rollout's
 last episode boundary, and the model trains on those alone. Every kept decision's return
-is then fully observed, so GAE needs no bootstrap value (its running estimate starts at 0
-past the last boundary) and the result is exact for every agent, whichever stage the
-rollout ends on. The cost is that the trimmed steps are never trained on: the next rollout
-picks the episode up after them. A rollout with no episode boundary trains on nothing.
+is then fully observed, so GAE needs no bootstrap value and is exact for every agent,
+whichever stage the rollout ends on.
 
-Why this is not a plain single-stream GAE
-------------------------------------------
-The stacked env is *staged*: ``step_env`` strictly alternates UTTERANCE -> BELIEF ->
-UTTERANCE -> ... and env reward is produced only on *act* steps (which are always belief
-stages). So a network that decides on one stage decides only every other step, and its
-reward may arrive on a different step from its decision:
+Semi-MDP GAE & Discount Modes (``per_step`` vs. ``per_act``)
+------------------------------------------------------------
+``SignificationEnv`` steps one communicative stage at a time (``UTTERANCE_STAGE`` or
+``BELIEF_STAGE``). Communication-only stages emit ``reward = 0.0`` and ``acted = False``;
+the final belief stage of a block steps the underlying games, emitting the game reward,
+``acted = True``, and ``done = True`` if the episode horizon was reached.
 
-  * A decision made on a BELIEF stage earns the act reward on that same step -- textbook
-    GAE, just skipping the intervening utterance steps.
-  * A decision made on an UTTERANCE stage earns its reward only on the *immediately
-    following* belief stage. Strict U->B alternation guarantees that follower is exactly
-    one step later, so ``from_next_step`` shifts the reward (and the ``done`` flag) one step
-    earlier onto the decision step before running the same GAE.
+An agent in a population only decides on its ``active`` stages. ``GAEConfig.discount_mode``
+selects how ``gamma`` discounts across stages:
 
-``masked_gae`` runs one reverse scan over the full step axis but, for each agent, only
-*emits* an advantage (and advances its bootstrap value) on that agent's ``active`` steps;
-on the others it passes the agent's accumulator through untouched. That skipping is what
-makes "decide every other step" (or every few rounds, or only when listening) behave like
-a contiguous trajectory per agent.
+  * ``"per_step"`` (default): ``gamma`` ticks on **every** env stage (each utterance and
+    belief step discounts future rewards/values by ``gamma``).
+  * ``"per_act"``: ``gamma`` ticks only after stages where the underlying games stepped
+    (``acted == True``); internal communication stages within a block use factor ``1.0``.
 
-Advantages/targets are only meaningful where ``active``; elsewhere they are zero
-(advantage) / garbage (target) and MUST be masked out in the loss with the same mask.
+In both modes, episode boundaries (``done == True``) zero the discount factor so values
+and rewards never leak across episodes. On inactive stages, each agent accumulates its
+inter-decision return ``r_between`` and discount ``disc_between`` backward toward its
+preceding active decision, where they fold into the TD residual ``delta`` and GAE trace.
 
-Rewards and ``done`` flags on an agent's inactive steps are ignored, so this is exact only
-when every reward and episode boundary lands on a step where the agent credited with it
-decides. That holds when one role speaks throughout an episode (e.g. ``a_to_b``). Where
-roles alternate within a block, a reward can land on the other role's step and is dropped
-for this agent; crediting it means accumulating rewards across inactive steps, which needs
-a number on every step (today non-act steps carry a NaN placeholder; B2 in
-``docs/codebase_overview.md``).
+Advantages/targets are meaningful only where ``active``; elsewhere advantages are ``0.0``
+and targets must be masked out in the loss with the same ``active`` mask.
 """
 
 from __future__ import annotations
+
+import dataclasses
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -54,88 +48,100 @@ import jax.numpy as jnp
 from agents.communication_model import Trajectory
 from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
 
+DiscountMode = Literal["per_step", "per_act"]
+
+
+@dataclasses.dataclass(frozen=True)
+class GAEConfig:
+    """GAE hyperparameters and staged discounting mode.
+
+    No ``build()``: pure data read straight by ``masked_gae`` / ``utterance_gae`` / ``belief_gae``.
+
+    Fields:
+        gamma: Discount factor in ``[0, 1]``.
+        gae_lambda: GAE trace decay parameter in ``[0, 1]``.
+        discount_mode: ``"per_step"`` discounts by ``gamma`` on every env stage;
+            ``"per_act"`` discounts by ``gamma`` only on ``acted`` stages (``1.0`` on
+            communication-only stages). Episode boundaries (``done``) zero both.
+    """
+
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    discount_mode: DiscountMode = "per_step"
+
 
 def in_completed_episode(dones):
     """``[num_steps]`` bool: the steps at or before the rollout's last episode boundary,
-    i.e. those whose episode ends within the rollout. ``dones`` is ``[num_steps]``.
-
-    The steps after the last boundary belong to an episode the rollout cuts off; see the
-    module docstring.
-    """
+    i.e. those whose episode ends within the rollout. ``dones`` is ``[num_steps]``."""
     return jax.lax.cummax(dones.astype(jnp.int32), axis=0, reverse=True).astype(bool)
 
 
 def decision_masks(trajectory: Trajectory):
     """``(utterance_decisions, belief_decisions)``, each ``[num_steps, num_agents]`` bool:
-    the speakers on utterance stages and the listeners on belief stages, in episodes that
-    end within the rollout (see ``in_completed_episode``)."""
+    speakers on utterance stages and listeners on belief stages, within completed episodes."""
     acting = trajectory.acting & in_completed_episode(trajectory.done)[:, None]
     stage = trajectory.stage[:, None]
     return (stage == UTTERANCE_STAGE) & acting, (stage == BELIEF_STAGE) & acting
 
 
-def masked_gae(values, rewards, dones, active, gamma, gae_lambda):
-    """GAE over the full step axis, accruing only on ``active`` steps.
+def masked_gae(values, rewards, dones, acted, active, config: GAEConfig = GAEConfig()):
+    """Semi-MDP GAE over a staged rollout, accruing decisions on ``active`` steps.
 
     Args (all leading axis ``[num_steps]``):
-        values:  ``[num_steps, num_agents]`` the network's value estimate per step.
-        rewards: ``[num_steps, num_agents]`` reward credited to the network per step.
-        dones:   ``[num_steps]`` episode-boundary flag (float 0/1) aligned to ``rewards``.
-        active:  ``[num_steps, num_agents]`` bool -- the (step, agent) pairs where the agent
-                 actually decided for this network, within ``in_completed_episode``.
+        values:  ``[num_steps, num_agents]`` value estimate per step.
+        rewards: ``[num_steps, num_agents]`` stage reward (game reward on act stages, 0.0 otherwise).
+        dones:   ``[num_steps]`` episode-boundary flag (bool or 0/1 float).
+        acted:   ``[num_steps]`` bool -- whether the underlying games stepped on this stage.
+        active:  ``[num_steps, num_agents]`` bool -- decisions for this population, within
+                 ``in_completed_episode``.
+        config:  ``GAEConfig(gamma, gae_lambda, discount_mode)``.
 
-    There is no bootstrap value: past the last boundary every agent's running estimate is
-    0, which is exact only because ``active`` excludes the cut-off episode.
-
-    Where inactive, the agent's carry (running gae + next bootstrap value) is passed through
-    unchanged and a zero advantage is emitted, so each agent's consecutive decisions
-    compose as one trajectory. Returns ``(advantages, targets)``, each
-    ``[num_steps, num_agents]``.
+    Returns ``(advantages, targets)``, each ``[num_steps, num_agents]``.
     """
+    dones = dones.astype(values.dtype)
+    if config.discount_mode == "per_step":
+        base_disc = jnp.full_like(dones, config.gamma)
+    elif config.discount_mode == "per_act":
+        base_disc = jnp.where(acted.astype(bool), config.gamma, 1.0)
+    else:
+        raise ValueError(f"Unknown discount_mode: {config.discount_mode!r}")
+    step_discounts = base_disc * (1.0 - dones)
 
     def _step(carry, transition):
-        gae, next_value = carry
-        value, reward, done, act = transition
-        cont = 1.0 - done  # stop bootstrapping across an episode boundary
-        delta = reward + gamma * next_value * cont - value
-        new_gae = delta + gamma * gae_lambda * cont * gae
-        # Only advance each agent's accumulator / bootstrap value on its own decisions.
-        gae = jnp.where(act, new_gae, gae)
-        next_value = jnp.where(act, value, next_value)
-        advantage = jnp.where(act, new_gae, 0.0)
-        return (gae, next_value), advantage
+        r_between, disc_between, next_value, gae = carry
+        value, reward, post_step_disc, is_decision = transition
 
+        step_r = reward + post_step_disc * r_between
+        step_disc = post_step_disc * disc_between
+
+        delta = step_r + step_disc * next_value - value
+        new_gae = delta + step_disc * config.gae_lambda * gae
+
+        r_between = jnp.where(is_decision, 0.0, step_r)
+        disc_between = jnp.where(is_decision, 1.0, step_disc)
+        next_value = jnp.where(is_decision, value, next_value)
+        gae = jnp.where(is_decision, new_gae, gae)
+        advantage = jnp.where(is_decision, new_gae, 0.0)
+        return (r_between, disc_between, next_value, gae), advantage
+
+    zeros = jnp.zeros_like(values[0])
+    init_carry = (zeros, jnp.ones_like(values[0]), zeros, zeros)
     _, advantages = jax.lax.scan(
         _step,
-        (jnp.zeros_like(values[0]), jnp.zeros_like(values[0])),
-        (values, rewards, dones, active),
+        init_carry,
+        (values, rewards, step_discounts, active),
         reverse=True,
     )
     return advantages, advantages + values
 
 
-def from_next_step(x):
-    """Shift a per-step array one step earlier along axis 0, so step t holds step t+1's
-    value; the last step has no follower and gets zeros.
-
-    For utterance-stage decisions, whose reward and ``done`` land on the following step. An
-    utterance decision on the last step is never in a completed episode, so its zero is
-    never used.
-    """
-    return jnp.concatenate([x[1:], jnp.zeros_like(x[:1])], axis=0)
-
-
-def utterance_gae(values, trajectory: Trajectory, gamma: float, gae_lambda: float):
-    """``(advantages, targets)`` for speaker decisions (utterance stages; reward and ``done``
-    shifted from the following belief stage), masked to completed episodes."""
+def utterance_gae(values, trajectory: Trajectory, config: GAEConfig = GAEConfig()):
+    """``(advantages, targets)`` for speaker decisions (utterance stages) in completed episodes."""
     utterance_decisions, _ = decision_masks(trajectory)
-    done = trajectory.done.astype(trajectory.reward.dtype)
-    return masked_gae(values, from_next_step(trajectory.reward), from_next_step(done), utterance_decisions, gamma, gae_lambda)
+    return masked_gae(values, trajectory.reward, trajectory.done, trajectory.acted, utterance_decisions, config)
 
 
-def belief_gae(values, trajectory: Trajectory, gamma: float, gae_lambda: float):
-    """``(advantages, targets)`` for listener decisions (belief stages; reward and ``done``
-    on the same step), masked to completed episodes."""
+def belief_gae(values, trajectory: Trajectory, config: GAEConfig = GAEConfig()):
+    """``(advantages, targets)`` for listener decisions (belief stages) in completed episodes."""
     _, belief_decisions = decision_masks(trajectory)
-    done = trajectory.done.astype(trajectory.reward.dtype)
-    return masked_gae(values, trajectory.reward, done, belief_decisions, gamma, gae_lambda)
+    return masked_gae(values, trajectory.reward, trajectory.done, trajectory.acted, belief_decisions, config)

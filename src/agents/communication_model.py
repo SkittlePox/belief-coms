@@ -46,13 +46,16 @@ class Trajectory(NamedTuple):
     ``[num_steps]`` axis.
 
     ``acting`` marks, per step, the agents whose actions ``env.step`` read (speakers on an
-    utterance stage, listeners on a belief stage); every other row was ignored. ``reward``
-    is the env's per-agent reward (real on act steps, NaN otherwise). ``done`` marks steps
-    that crossed an episode boundary. ``record`` is the stack of what ``act`` returned.
+    utterance stage, listeners on a belief stage); every other row was ignored. ``acted``
+    marks steps where the underlying games took an act step (always the final belief stage
+    of a communication block). ``reward`` is the env's per-agent reward (the game reward on
+    act steps, 0.0 on communication-only steps). ``done`` marks steps that crossed an
+    episode boundary. ``record`` is the stack of what ``act`` returned.
     """
 
     stage: jnp.ndarray  # [num_steps] UTTERANCE_STAGE / BELIEF_STAGE the step ran in
     acting: jnp.ndarray  # [num_steps, num_agents] bool
+    acted: jnp.ndarray  # [num_steps] bool: did the underlying games act on this step?
     reward: jnp.ndarray  # [num_steps, num_agents]
     done: jnp.ndarray  # [num_steps] bool
     record: Record
@@ -73,8 +76,8 @@ class CommunicationModel(Protocol):
         """Decide one ``env.step`` call.
 
         Args:
-            obs: ``AgentObs(beliefs=AgentBeliefs(ego, partner, second_order), heard_utterance)``,
-                all indexed by holder.
+            obs: ``AgentObs(beliefs, heard_utterance, has_utterance)``, all indexed by holder.
+                ``heard_utterance`` is ``0.0`` wherever ``~has_utterance``.
             stage: scalar ``UTTERANCE_STAGE`` / ``BELIEF_STAGE``, traced.
 
         Returns ``(StepActions, record)``.

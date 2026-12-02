@@ -3,9 +3,9 @@
 Drives ``SignificationEnv.step`` with deterministic, known inputs:
   * utterances: row ``i`` filled with ``i + 1`` (identifies which speaker's utterance
     landed where).
-  * listener ego beliefs: passthrough (communication is a no-op on ``b_e``).
-  * partner estimates (``b̄_o``): ``"oracle"`` (partner's true ``b_e``, gathered from
-    ``state.beliefs.ego[partner_agent]``) or ``"keep"`` (current ``state.beliefs.partner``).
+  * beliefs: ``"keep"`` (passthrough — communication is a no-op on all belief levels) or
+    ``"oracle"`` (speaker beliefs stay passthrough; listeners fuse the speaker's true ``b_e``
+    into their own ``b_e`` and adopt the speaker's ``(b_e, b̄_o)`` as ``(b̄_o, b̿_e)``).
 """
 
 from __future__ import annotations
@@ -109,19 +109,27 @@ class Harness:
         return self.env.reset(jax.random.key(seed))
 
     def actions(self, state: SignificationState) -> StepActions:
-        partner_est = (
-            state.beliefs.ego[state.pairing.partner_agent]
-            if self.estimate_mode == "oracle"
-            else state.beliefs.partner
-        )
+        utterances = sentinel_utterances(self.env.num_agents, self.env.utterance_dim)
+        if self.estimate_mode == "keep":
+            return StepActions(
+                utterances=utterances,
+                speaker_partner_belief=state.beliefs.partner,
+                speaker_second_order_belief=state.beliefs.second_order,
+                listener_beliefs=state.beliefs,
+            )
+        partner = state.pairing.partner_agent
+        speaker_ego = state.beliefs.ego[partner]
+        speaker_partner = state.beliefs.partner[partner]
+        fused_ego = state.beliefs.ego * speaker_ego
+        fused_ego = fused_ego / fused_ego.sum(axis=-1, keepdims=True)
         return StepActions(
-            utterances=sentinel_utterances(self.env.num_agents, self.env.utterance_dim),
-            speaker_partner_belief=partner_est,
+            utterances=utterances,
+            speaker_partner_belief=state.beliefs.partner,
             speaker_second_order_belief=state.beliefs.second_order,
             listener_beliefs=AgentBeliefs(
-                ego=state.beliefs.ego,
-                partner=partner_est,
-                second_order=state.beliefs.second_order,
+                ego=fused_ego,
+                partner=speaker_ego,
+                second_order=speaker_partner,
             ),
         )
 

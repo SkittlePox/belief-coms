@@ -140,10 +140,14 @@ def execute_agents(rng, train_states: TrainState, *inputs):
     return jax.vmap(run_one)(jax.random.split(rng, num_agents), train_states.params, *inputs)
 
 
-def _sanitize_leaf(x):
-    """Replace NaN/Inf on floating-point leaves only; preserve integer/bool dtypes."""
+def _sanitize_inactive(x, decision_mask):
+    """Replace NaN/Inf on INACTIVE steps only (so off-mask rows cannot poison gradients via
+    0 * NaN), while leaving active decision rows untouched so real NaNs/Infs surface."""
     x = jnp.asarray(x)
-    return jnp.nan_to_num(x) if jnp.issubdtype(x.dtype, jnp.inexact) else x
+    if not jnp.issubdtype(x.dtype, jnp.inexact):
+        return x
+    mask = jnp.reshape(decision_mask, (decision_mask.shape[0],) + (1,) * (x.ndim - 1))
+    return jnp.where(mask, x, jnp.nan_to_num(x))
 
 
 def _ppo_loss(params, eval_fn: PolicyEvalFn, net_inputs, actions, old_log_probs, old_values, advantages, targets, decision_mask, clip_eps, vf_coef, ent_coef):
@@ -153,16 +157,13 @@ def _ppo_loss(params, eval_fn: PolicyEvalFn, net_inputs, actions, old_log_probs,
     arbitrary pytrees. ``decision_mask`` is the boolean per-step mask of this agent's
     decisions for the population. Returns ``(loss, aux_metrics)``.
     """
-    # Sanitize floating leaves derived from steps off the mask (all masked out below): the
-    # stored recompute inputs / old stats are not guaranteed finite there, and neither is
-    # `targets` (see agents.rl.advantages). A NaN anywhere poisons the gradient even when
-    # its step is masked (0 * NaN = NaN), so it must never enter the graph.
-    net_inputs = jax.tree.map(_sanitize_leaf, net_inputs)
-    actions = jax.tree.map(_sanitize_leaf, actions)
-    old_log_probs = jnp.nan_to_num(old_log_probs)
-    old_values = jnp.nan_to_num(old_values)
-    advantages = jnp.nan_to_num(advantages)
-    targets = jnp.nan_to_num(targets)
+    sanitize = lambda leaf: _sanitize_inactive(leaf, decision_mask)
+    net_inputs = jax.tree.map(sanitize, net_inputs)
+    actions = jax.tree.map(sanitize, actions)
+    old_log_probs = sanitize(old_log_probs)
+    old_values = sanitize(old_values)
+    advantages = sanitize(advantages)
+    targets = sanitize(targets)
 
     evaluated = eval_fn(params, net_inputs, actions)
     new_log_probs = evaluated.log_probs  # [num_steps]
