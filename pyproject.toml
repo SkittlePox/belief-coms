@@ -20,10 +20,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = [
     "src/agents",
-    "src/communication",
-    "src/envs",
-    "src/tools",
+    "src/games",
+    "src/signification",
     "src/training",
+    "src/viz",
 ]
 
 [dependency-groups]

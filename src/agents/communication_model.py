@@ -23,7 +23,7 @@ from typing import Any, Dict, NamedTuple, Protocol, Tuple
 
 import jax.numpy as jnp
 
-from communication.stacked_signification_decpomdp import AgentBeliefs, AgentObs, StepActions
+from signification.env import AgentBeliefs, AgentObs, StepActions
 
 __all__ = [
     "AgentBeliefs",

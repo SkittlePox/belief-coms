@@ -10,7 +10,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from communication.stacked_signification_decpomdp import SignificationEnv
+from signification.env import SignificationEnv
 from training.config import ExperimentConfig
 from training.rollout import collect_rollout
 

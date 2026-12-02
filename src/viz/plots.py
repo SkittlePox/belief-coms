@@ -20,7 +20,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
-from tools.utterance_rendering import paint_multiple_splines
+from viz.splines import paint_multiple_splines
 
 
 def _grid(num_items: int, ncols: Optional[int], item_size: float = 2.5):

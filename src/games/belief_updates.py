@@ -9,8 +9,7 @@ actions carry zero probability, so they drop out of every sum.
 Beliefs and action predictions go in and come out as raw 1D probability vectors
 (``[S]`` over states, ``[A]`` over actions). The updates never call a policy themselves:
 every unobserved action is passed in as a ``[A]`` probability vector, and the caller
-decides where it comes from (in the signification env, Boltzmann policies over Q
-functions).
+decides where it comes from (in ``SignificationEnv``, Boltzmann policies over Q functions).
 
 The ego frame
 -------------
@@ -31,21 +30,6 @@ The ego tracks three state distributions, each updated from the previous step's 
     b̄_o   partner_belief      mean estimate of the partner's belief       update_partner_belief
     b̿_e   second_order_belief mean estimate of the partner's estimate     update_second_order_belief
                               of the ego's belief
-
-Where the action distributions come from
-----------------------------------------
-Policies are Boltzmann over Q functions of TWO beliefs: an agent acts on
-π(· | b_own, b_partner_est). Predicting an unseen action therefore reaches one level
-higher than the acting agent's own belief:
-
-    argument                      whose action, predicted by          policy inputs
-    predicted_partner_action      the partner's, by us                π_o(b̄_o, b̿_e)
-    partner_predicted_ego_action  ours, by the partner                π_e(b̿_e, b⃛_o)
-    second_order_partner_action   the partner's, as they think        π_o(b⃛_o, b⁗_e)
-      (second-order update only)  we predict it
-
-Only b_e, b̄_o and b̿_e are tracked; the signification env supplies stand-in predictions
-for the untracked slots (never substituting a lower belief level).
 
 Impossible observations
 -----------------------
@@ -75,7 +59,7 @@ def update_ego_belief_given_joint_action(game_params, ego_belief, ego_observatio
 
         b'(s') ∝ O_ego(o | s', a) · ∑_s T(s' | s, a) b(s)
 
-    Primarily for verification/demos; in the signification env the partner's action is unobserved.
+    Primarily for verification/demos; in ``SignificationEnv`` the partner's action is unobserved.
     """
     T, O = ego_frame(game_params, ego_role)
     role_0_action, role_1_action = joint_action
@@ -125,8 +109,8 @@ def initial_belief(game_params, ego_observation, ego_role, reset_action=0):
 def initial_partner_belief(game_params, ego_observation, ego_role, reset_action=0):
     """The ego's mean estimate b̄_o of the partner's belief at t=0 from a reset observation:
 
-        b̄_0(s)      = ∑_{o_partner} w(o_partner) · b_{o_partner}(s)
-        w(o_partner) ∝ ∑_s P_0(s) · O(o_ego, o_partner | s, reset_action)
+        b̄_0(s)          = ∑_{o_partner} w(o_partner) · b_{o_partner}(s)
+        w(o_partner)     ∝ ∑_s P_0(s) · O(o_ego, o_partner | s, reset_action)
         b_{o_partner}(s) ∝ P_0(s) · O_partner(o_partner | s, reset_action)
     """
     _, O = ego_frame(game_params, ego_role)
@@ -135,7 +119,7 @@ def initial_partner_belief(game_params, ego_observation, ego_role, reset_action=
 
     weights = prior @ O_reset[:, ego_observation, :]  # [O_partner]
     posteriors = (prior[:, None] * O_reset.sum(1)).T  # [O_partner, S]
-    posteriors = posteriors / posteriors.sum(1, keepdims=True)  # NaN for an o_partner they could never see
+    posteriors = posteriors / posteriors.sum(1, keepdims=True)
     posteriors = jnp.where(weights[:, None] > 0, posteriors, 0.0)
 
     unnormalized = weights @ posteriors
@@ -156,36 +140,27 @@ def update_partner_belief(
     """Update the ego's *mean* estimate b̄_o of the partner's belief.
 
     Marginalizes over the unobserved ``(a_partner, o_partner)``:
-      1-3. Weight each ``(a_partner, o_partner)`` by how well it explains our ``(ego_action, ego_observation)``
-           under our own ``ego_belief`` and ``predicted_partner_action``.
-      4.   Compute the posterior the partner would form for ``(a_partner, o_partner)`` from ``partner_belief``,
-           marginalizing over our unseen action via ``partner_predicted_ego_action``.
+      1-3. Weight each ``(a_partner, o_partner)`` by how well it explains our
+           ``(ego_action, ego_observation)`` under ``ego_belief`` and ``predicted_partner_action``.
+      4.   Compute the posterior the partner would form from ``partner_belief``, marginalizing
+           our unseen action via ``partner_predicted_ego_action``.
       5.   Average the partner posteriors under the hypothesis weights.
-
-    Neither ``ego_observation`` nor ``ego_action`` leaks into step 4 (the partner observed neither).
     """
     T, O = ego_frame(game_params, ego_role)
-
-    # 1-3. OUR side, under our actual action: weight each (a_partner, o_partner).
     weights = _branch_weights(T, O, ego_belief, ego_observation, ego_action, predicted_partner_action)  # [X, O_partner]
 
-    # 4. PARTNER'S side, marginalizing our unseen action h.
     predicted_partner = jnp.einsum("s,shxt->hxt", partner_belief, T)  # [H, X, S']
     partner_obs_marginal = O.sum(3)  # [S', H, X, O_partner]
-    posteriors = jnp.einsum("h,hxt,thxj->xjt", partner_predicted_ego_action, predicted_partner, partner_obs_marginal)  # [X, O_partner, S']
+    posteriors = jnp.einsum("h,hxt,thxj->xjt", partner_predicted_ego_action, predicted_partner, partner_obs_marginal)
     posteriors = posteriors / posteriors.sum(-1, keepdims=True)
-    # Zero only zero-weight branches so 0 * NaN doesn't poison a valid mixture; a positive-weight
-    # branch that is impossible from the partner's seat means contradictory estimates and stays NaN.
     posteriors = jnp.where(weights[..., None] > 0, posteriors, 0.0)
 
-    # 5. Average over everything we cannot see.
     unnormalized = jnp.einsum("xj,xjt->t", weights, posteriors)
     return unnormalized / unnormalized.sum()
 
 
 def _branch_weights(T, O, ego_belief, ego_observation, ego_action, predicted_partner_action):
-    """Unnormalized likelihood weights ``[A_partner, O_partner]`` for each ``(a_partner, o_partner)``
-    given our ``ego_belief``, ``ego_action``, and ``ego_observation``."""
+    """Unnormalized likelihood weights ``[A_partner, O_partner]`` for each ``(a_partner, o_partner)``."""
     predicted_ego = jnp.einsum("s,sxt->xt", ego_belief, T[:, ego_action])  # [X, S']
     obs_weights = jnp.einsum("xt,txj->xj", predicted_ego, O[:, ego_action, :, ego_observation, :])  # [X, O_partner]
     return predicted_partner_action[:, None] * obs_weights
@@ -220,11 +195,7 @@ def update_second_order_belief(
     partner_predicted_ego_action,
     second_order_partner_action,
 ):
-    """Update b̿_e, the ego's *mean* estimate of the partner's estimate of the ego's belief.
-
-    Weights every ``(a_partner, o_partner)`` hypothesis from our side (steps 1-3) and
-    averages ``update_partner_belief`` run from the partner's seat under each hypothesis.
-    """
+    """Update b̿_e, the ego's *mean* estimate of the partner's estimate of the ego's belief."""
     T, O = ego_frame(game_params, ego_role)
     weights = _branch_weights(T, O, ego_belief, ego_observation, ego_action, predicted_partner_action)  # [X, O_partner]
     num_partner_actions, num_partner_observations = weights.shape

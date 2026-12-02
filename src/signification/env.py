@@ -37,14 +37,14 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from communication.communication_scheme import ScheduleFn
-from communication.game_role_assignment import EpisodePairing, PairingFn
-from envs.flexible_env import NUM_ROLES, GameParams, PolicyBundle
-from tools.belief_representations import (
+from games.belief_updates import (
     update_ego_belief,
     update_partner_belief,
     update_second_order_belief,
 )
+from games.spec import NUM_ROLES, GameParams, PolicyBundle
+from signification.pairing import EpisodePairing, PairingFn
+from signification.schedule import ScheduleFn
 
 UTTERANCE_STAGE = 0  # speakers emit utterances and update their b̄_o, b̿_e
 BELIEF_STAGE = 1  # listeners adopt new b_e, b̄_o, b̿_e (and games act on final round)
@@ -536,11 +536,11 @@ class SignificationEnvConfig:
         pairing_fn: PairingFn,
         schedule_fn: ScheduleFn,
     ) -> SignificationEnv:
-        from envs.env_assembly import GAME_SPECS, assemble_environments
+        from games.assembly import GAME_SPECS, assemble_games
 
         game_names = self.only_games or tuple(GAME_SPECS.keys())
         specs = [GAME_SPECS[name] for name in game_names]
-        stacked_params, policy_bundle = assemble_environments(specs)
+        stacked_params, policy_bundle = assemble_games(specs)
 
         return SignificationEnv(
             num_agents=num_agents,

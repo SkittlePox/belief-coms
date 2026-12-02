@@ -18,15 +18,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from communication.communication_scheme import TurnSchedule, get_schedule_fn
-from communication.game_role_assignment import fixed_pairing_fn
-from communication.stacked_signification_decpomdp import (
+from games.assembly import assemble_games
+from games.guessing_game import guessing_game_spec
+from signification.env import (
     AgentBeliefs,
     SignificationEnv,
     SignificationState,
     StepActions,
 )
-from envs.env_assembly import assemble_environments, guessing_game_spec
+from signification.pairing import fixed_pairing_fn
+from signification.schedule import TurnSchedule, get_schedule_fn
 
 EstimateMode = Literal["oracle", "keep"]
 
@@ -93,7 +94,7 @@ class Harness:
         pairing_fn: Callable | None = None,
         estimate_mode: EstimateMode = "oracle",
     ) -> "Harness":
-        stacked_params, policy_bundle = assemble_environments([guessing_game_spec])
+        stacked_params, policy_bundle = assemble_games([guessing_game_spec])
         env = SignificationEnv(
             num_agents=num_agents,
             game_params=stacked_params,

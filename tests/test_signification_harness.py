@@ -1,9 +1,9 @@
-"""Sanity checks for tests/stacked_harness.py and a multi-episode rollout run through it."""
+"""Sanity checks for tests/signification_harness.py and a multi-episode rollout run through it."""
 
 import numpy as np
 import pytest
 
-from stacked_harness import Harness, padded_schedule_fn, partners, schedule, sentinel_utterances
+from signification_harness import Harness, padded_schedule_fn, partners, schedule, sentinel_utterances
 
 
 def test_reset_shapes_and_fixed_pairs():

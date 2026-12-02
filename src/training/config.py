@@ -1,9 +1,8 @@
 """The launch<->train shared contract: ExperimentConfig.
 
-``ExperimentConfig`` is the one config imported by *both* the launcher (``launch.py``) and
-the training loop (``train.py``), so it lives in a module that imports neither. Every
-domain config lives alongside the code that consumes it; ``WandbConfig`` lives in
-``launch.py``.
+``ExperimentConfig`` is the one config imported by *both* the launcher (``launch.py``)
+and the training loop (``train.py``), kept in its own module so the two never form a
+cycle. Every domain config lives with the module it configures.
 """
 
 from __future__ import annotations
@@ -14,13 +13,13 @@ from typing import Annotated
 import tyro
 
 from agents.static.static_communication_model import StaticCommunicationModelConfig
-from communication.communication_scheme import ScheduleConfig
-from communication.game_role_assignment import PairingConfig, RandomPairingConfig
-from communication.stacked_signification_decpomdp import SignificationEnvConfig
+from signification.env import SignificationEnvConfig
+from signification.pairing import PairingConfig, RandomPairingConfig
+from signification.schedule import ScheduleConfig
 
 # Union over communication models (see agents.communication_model). Every member must expose
-# ``build(env) -> CommunicationModel``; tyro renders a 2+-member union as CLI subcommands
-# (e.g. ``model:static``).
+# ``build(env) -> CommunicationModel``. To add a model: give it a package under agents/ with a
+# config like this, and wrap all entries in ``Union[...]``.
 ModelConfig = Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")]
 
 
@@ -30,7 +29,7 @@ class ExperimentConfig:
 
     jax_seed: int = 42
     num_iterations: int = 100
-    # Number of STAGES (SignificationEnv.step calls) collected per rollout.
+    # Number of STAGES (env.step calls: UTTERANCE_STAGE or BELIEF_STAGE) collected per rollout.
     rollout_length: int = 128
     pairing: PairingConfig = dataclasses.field(default_factory=RandomPairingConfig)
     schedule: ScheduleConfig = dataclasses.field(default_factory=ScheduleConfig)

@@ -16,7 +16,7 @@ import numpy as np
 
 from agents.communication_model import Trajectory
 from agents.rl.advantages import belief_gae, decision_masks, utterance_gae
-from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
+from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
 
 GAMMA = 0.9
 LAM = 0.8

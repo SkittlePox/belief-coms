@@ -17,9 +17,9 @@ import pytest
 
 from agents.communication_model import AgentBeliefs, StepActions, Trajectory
 from agents.static.static_communication_model import StaticCommunicationModelConfig
-from communication.communication_scheme import ScheduleConfig
-from communication.game_role_assignment import FixedPairingConfig
-from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
+from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
+from signification.pairing import FixedPairingConfig
+from signification.schedule import ScheduleConfig
 from training.config import ExperimentConfig, ModelConfig
 from training.rollout import collect_rollout
 from training.train import build_env, make_train

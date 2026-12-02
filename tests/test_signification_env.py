@@ -5,28 +5,29 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from communication.communication_scheme import (
-    a_to_b_schedule_fn,
-    a_to_b_thrice_schedule_fn,
-    b_to_a_schedule_fn,
-)
-from communication.game_role_assignment import random_pairing_fn
-from communication.stacked_signification_decpomdp import (
+from games.assembly import assemble_games
+from games.guessing_game import guessing_game_spec
+from games.spec import boltzmann_policy
+from signification.env import (
     BELIEF_STAGE,
     UTTERANCE_STAGE,
     AgentBeliefs,
     SignificationEnv,
     StepActions,
 )
-from envs.env_assembly import assemble_environments, guessing_game_spec
-from envs.flexible_env import boltzmann_policy
+from signification.pairing import random_pairing_fn
+from signification.schedule import (
+    a_to_b_schedule_fn,
+    a_to_b_thrice_schedule_fn,
+    b_to_a_schedule_fn,
+)
 
 NUM_AGENTS = 10
 
 
 @pytest.fixture(scope="module")
 def assembled():
-    return assemble_environments([guessing_game_spec])
+    return assemble_games([guessing_game_spec])
 
 
 def _env(assembled, schedule_fn, **pairing_kwargs):

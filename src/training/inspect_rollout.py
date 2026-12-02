@@ -17,7 +17,7 @@ import jax
 import numpy as np
 import tyro
 
-from communication.stacked_signification_decpomdp import UTTERANCE_STAGE
+from signification.env import UTTERANCE_STAGE
 from training.config import ExperimentConfig
 from training.rollout import env_step
 from training.train import build_env

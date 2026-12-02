@@ -13,10 +13,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from envs.env_assembly import assemble_environments
-from envs.flexible_env import boltzmann_policy
-from envs.guessing_game import guessing_game_spec
-from stacked_harness import Harness
+from games.assembly import assemble_games
+from games.guessing_game import guessing_game_spec
+from games.spec import boltzmann_policy
+from signification_harness import Harness
 
 GAMMA = 0.9
 WAIT = 3
@@ -124,7 +124,7 @@ def test_boltzmann_gives_unavailable_actions_zero_probability(inverse_temperatur
 def test_policy_bundle_dispatches_traced_game_type_and_role():
     """The bundle reproduces boltzmann(Q_role(b_e, b̄_o), β) with traced indices."""
     spec = guessing_game_spec()
-    _, bundle = assemble_environments([guessing_game_spec])
+    _, bundle = assemble_games([guessing_game_spec])
     ego_belief, partner_belief = _probs([0.6, 0.3, 0.1, 0.0]), _probs([0.2, 0.2, 0.6, 0.0])
     for role in (0, 1):
         got = jax.jit(lambda r: bundle(jnp.array(0), r, ego_belief, partner_belief))(jnp.array(role))

@@ -1,10 +1,10 @@
 """Trajectory collection: one ``env_step`` (a ``jax.lax.scan`` body) and the
 ``collect_rollout`` wrapper that scans it.
 
-A single ``env_step`` advances ``SignificationEnv`` by one ``step`` call -- one
-communicative *stage* (utterance or belief). The communication model decides that call
-(``CommunicationModel.act``); this module threads the env state and records the stage,
-acting mask, reward, and episode boundary next to whatever the model kept.
+A single ``env_step`` advances ``SignificationEnv`` by one communicative *stage*
+(utterance or belief). The communication model decides that call (``model.act``); this
+module threads the env state and records the stage, acting mask, reward, and episode
+boundary alongside whatever the model recorded.
 """
 
 from __future__ import annotations

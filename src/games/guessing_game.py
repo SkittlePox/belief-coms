@@ -1,8 +1,8 @@
 """Guessing game: a stripped-down DecPOMDP defined as a GameParams spec.
 
 This module holds the guessing game's *definition* — the eager tensor builders,
-the per-role Q functions, and ``guessing_game_spec`` (an EnvSpec). Assembly across
-game types lives in envs/env_assembly.py.
+the per-role Q functions, and ``guessing_game_spec``. Assembly across game types lives
+in ``games/assembly.py``.
 
 Q&A
 ---
@@ -32,7 +32,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from envs.flexible_env import GameParams, GameSpec
+from games.spec import GameParams, GameSpec
 
 # Rewards (shared by both agents). build_reward_tensor and presser_q_function both read
 # these, so the hand-derived Q stays in step with the tensor.
@@ -238,7 +238,7 @@ def guessing_game_spec(
 
 
 if __name__ == "__main__":
-    from tools.belief_representations import update_ego_belief_given_joint_action
+    from games.belief_updates import update_ego_belief_given_joint_action
 
     params = guessing_game_spec().params
 

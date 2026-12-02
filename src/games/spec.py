@@ -2,8 +2,8 @@
 
 This is the leaf of the game-definition dependency graph: it defines ``GameParams`` (the
 dense tensors describing one dyadic DecPOMDP), the ``QFunction`` / ``GameSpec`` types,
-and ``boltzmann_policy``. Per-game definitions (e.g. envs/guessing_game.py) build a
-``GameSpec``; envs/env_assembly.py pads and stacks them.
+and ``boltzmann_policy``. Per-game definitions (e.g. ``games.guessing_game``) build a
+``GameSpec``; ``games.assembly`` pads and stacks them.
 """
 
 from typing import Callable, NamedTuple, Tuple
@@ -25,12 +25,12 @@ NUM_ROLES = 2
 
 # A bundle of Boltzmann policies over Q functions, one per (game_type, role):
 #   policy_bundle(game_type, role, ego_belief, partner_belief) -> [A] action probs.
-# game_type and role may be traced. Built by envs.env_assembly.assemble_environments.
+# game_type and role may be traced. Built by games.assembly.assemble_games.
 PolicyBundle = Callable[[chex.Array, chex.Array, chex.Array, chex.Array], chex.Array]
 
 
 class GameSpec(NamedTuple):
-    """Everything that defines one game type, as returned by its EnvSpec builder."""
+    """Everything that defines one game type, as returned by its GameSpecFn builder."""
 
     params: "GameParams"
     q_functions: Tuple[QFunction, ...]  # indexed by role; NUM_ROLES of them
@@ -68,8 +68,8 @@ class GameParams:
 
     ``terminal_mask`` [S] is 1 on terminal states.
 
-    When stacked across game types (see assemble_environments) every field gains a
-    leading game-type axis.
+    When stacked across game types (see ``games.assembly.assemble_games``) every field
+    gains a leading game-type axis.
     """
 
     transition: chex.Array

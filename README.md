@@ -30,16 +30,12 @@ I think this is the end of stacked_signification_decpomdp.py. I'll need to build
 
 # Getting up to speed
 
-### Monday Sep 28th, 2026
+### Reading order
 
-I'm going to read the files in this order:
-
-1. `/communication/communication_scheme.py`
-2. `/communication/game_role_assignment.py`
-3. `/envs/flexible_env.py`
-4. `/envs/guessing_game.py`
-
-These are easy to understand. I'm struggling to wrap my head around `/communication/stacked_signification_decpomdp.py` because it's so long and complex.
+1. `src/games/spec.py`, `src/games/guessing_game.py`, `src/games/belief_updates.py`
+2. `src/signification/schedule.py`, `src/signification/pairing.py`, `src/signification/env.py`
+3. `src/agents/communication_model.py`, `src/agents/static/static_communication_model.py`, `src/agents/s0_primary/`
+4. `src/training/config.py`, `src/training/rollout.py`, `src/training/train.py`
 
 # Installation
 
@@ -51,9 +47,9 @@ uv sync
 ```
 
 This creates the `.venv`, installs all dependencies, and installs `belief-coms`
-itself in editable mode — the `src/` packages (`envs`, `tools`, `training`, …)
-become importable from anywhere, with source changes picked up immediately (no
-reinstall needed). No `PYTHONPATH` required.
+itself in editable mode — the `src/` packages (`games`, `signification`, `agents`,
+`training`, `viz`) become importable from anywhere, with source changes picked up
+immediately (no reinstall needed). No `PYTHONPATH` required.
 
 If you add a new top-level package under `src/`, add it to
 `[tool.hatch.build.targets.wheel] packages` in `pyproject.toml` and re-run
@@ -62,24 +58,22 @@ If you add a new top-level package under `src/`, add it to
 # Running
 
 The project is installed as an **editable package** (`uv sync`), so the
-top-level packages (`envs.*`, `tools.*`, `training.*`, …) are importable from
-anywhere — no `PYTHONPATH` needed. Run modules by dotted path from any directory:
+top-level packages (`games.*`, `signification.*`, `agents.*`, `training.*`, `viz.*`)
+are importable from anywhere — no `PYTHONPATH` needed. Run modules by dotted path
+from any directory:
 
 ```bash
-uv run python -m tools.returns
+uv run python -m training.inspect_rollout --num-steps 8
 ```
 
-Use the dotted module path (`-m tools.returns`), not a file path. Running a file
-directly (e.g. `uv run tools/returns.py`) only puts that file's folder on
-`sys.path`, which breaks sibling imports like `import envs`.
-
-If you add a new top-level package under `src/`, add it to
-`[tool.hatch.build.targets.wheel] packages` in `pyproject.toml` and re-run
-`uv sync`.
+Use the dotted module path (`-m training.inspect_rollout`), not a file path. Running a
+file directly only puts that file's folder on `sys.path`, which breaks sibling package
+imports.
 
 Other entry points follow the same pattern, e.g.:
 
 ```bash
-uv run python -m envs.guessing_game
-uv run python -m envs.env_assembly
+uv run python -m games.guessing_game
+uv run python -m games.assembly
+uv run python -m training.launch
 ```

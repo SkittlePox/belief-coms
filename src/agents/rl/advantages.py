@@ -52,7 +52,7 @@ import jax
 import jax.numpy as jnp
 
 from agents.communication_model import Trajectory
-from communication.stacked_signification_decpomdp import BELIEF_STAGE, UTTERANCE_STAGE
+from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
 
 
 def in_completed_episode(dones):

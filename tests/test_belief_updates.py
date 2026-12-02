@@ -1,8 +1,8 @@
-"""Tests for tools/belief_representations.py.
+"""Tests for games/belief_updates.py.
 
 Run with::
 
-    uv run pytest tests/test_belief_representations.py
+    uv run pytest tests/test_belief_updates.py
 """
 
 import dataclasses
@@ -13,9 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from envs.flexible_env import GameParams
-from envs.guessing_game import guessing_game_spec
-from tools.belief_representations import (
+from games.belief_updates import (
     initial_belief,
     initial_partner_belief,
     initial_second_order_belief,
@@ -24,6 +22,8 @@ from tools.belief_representations import (
     update_partner_belief,
     update_second_order_belief,
 )
+from games.guessing_game import guessing_game_spec
+from games.spec import GameParams
 
 # The guessing game has 4 actions (3 buttons and wait).
 UNIFORM_ACTIONS = jnp.ones(4) / 4
