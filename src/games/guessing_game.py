@@ -26,6 +26,12 @@ A: Yes. Each observed symbol k rules out state k, so after seeing both non-true
    (With communication it's solvable in one step: the observer's symbol is always the
    one the presser didn't see.)
    Note: this is not a k-POMDP and there is no static randomness in this environment.
+
+Q: Which communication schedule should be used with this game?
+A: Only ``b_to_a`` (role 1 observer -> role 0 presser) should be used for this game.
+   Role 1's action is completely inert in T, O, and R, so messages from role 0 to role 1
+   (``a_to_b``, ``a_to_b_thrice``, or the role 0 -> role 1 half of ``both_speak``) cannot
+   affect transitions or rewards.
 """
 
 import jax

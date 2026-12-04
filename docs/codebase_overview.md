@@ -12,15 +12,17 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (210: 119 belief-updates, 15 signification env, 5 signification harness, 30 Q
-  policies, 18 GAE, 5 PPO update, 12 agents, 4 communication-model contract, 2 training
-  logging).
+- Tests pass (215: 119 belief-updates, 15 signification env, 5 signification harness, 30 Q
+  policies, 5 coordinated guessing game, 18 GAE, 5 PPO update, 12 agents, 4
+  communication-model contract, 2 training logging).
 - Package layout is organized as a strict DAG: `games` → `signification` → `agents` →
   `training` (plus `viz` for spline rendering and matplotlib plots).
 - `static` is currently the only wired `CommunicationModel`; the inferential networks in
   `agents/s0_primary/` and generalized RL/PPO utilities in `agents/rl/` are ready to wire.
 - Belief-producing listeners must respect state-support invariants (D3 / B5).
-- The only registered game is the guessing game, a weak test of communication (D4).
+- Two DecPOMDP games are registered in `games/assembly.py`: `guessing_game` (one-way
+  observation fusion under `b_to_a`) and `coordinated_guessing_game` (bidirectional
+  observation sharing + symmetry-breaking coordination through `b̄_o`).
 
 ---
 
@@ -111,13 +113,16 @@ added alongside the guessing game.
 
 ## `games` & `viz`
 
-**D4. The guessing game is a weak test of communication.** Role 1's action is inert, and
-the presser can solve it alone by waiting (~3 waits on average; the Q-based presser waits on
-the prior with P ≈ 0.89 at β = 10). Candidates:
-- **Lewis signaling game:** the observer sees the state, the presser sees nothing.
-  Communication is necessary; the cleanest "can this train at all" check.
-- **Joint action:** both agents' actions matter, each holding half the information.
-- The existing game with a wait cost high enough that guessing early dominates.
+Registered games in [assembly.py](../src/games/assembly.py):
+- [guessing_game.py](../src/games/guessing_game.py) (`S=4, A=4, O=4`, use `b_to_a`): Role 0
+  is the presser (exact infinite-horizon Q), Role 1 is a passive observer. Tests one-way
+  speaker encoding + listener `b_e` fusion.
+- [coordinated_guessing_game.py](../src/games/coordinated_guessing_game.py) (`S=7, A=5, O=5`,
+  use `a_then_b`, `b_then_a`, or `both_speak`): Both roles see distinct excluded items from
+  `{A, B, C, D}` and must simultaneously press the *same* one of the two remaining valid
+  actions. Uses a permutation-symmetric `coordinated_q_function(b_e, b̄_o)` with no built-in
+  tie-breaker, separating solo play (`< 0`), observation-only sharing (`~ 0.0`), and full
+  partner-belief coordination (`~ +1.0`).
 
 **T8. Brittle builders.** `build_reward_tensor` in
 [guessing_game.py](../src/games/guessing_game.py) hardcodes four rewards, and

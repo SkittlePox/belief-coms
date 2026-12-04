@@ -45,9 +45,11 @@ _SCHEDULE_ROWS: dict[str, list[list[int]]] = {
     "b_to_a": [[0, 1]],  # role 1 -> role 0, one round
     "a_to_b_thrice": [[1, 0], [1, 0], [1, 0]],  # role 0 -> role 1, three rounds
     "both_speak": [[1, 1]],  # simultaneous 0->1 & 1->0, one round
+    "a_then_b": [[1, 0], [0, 1]],  # role 0 -> role 1, then role 1 -> role 0
+    "b_then_a": [[0, 1], [1, 0]],  # role 1 -> role 0, then role 0 -> role 1
 }
 
-ScheduleName = Literal["a_to_b", "b_to_a", "a_to_b_thrice", "both_speak"]
+ScheduleName = Literal["a_to_b", "b_to_a", "a_to_b_thrice", "both_speak", "a_then_b", "b_then_a"]
 
 # Maps cumulative act count (total_acts) -> TurnSchedule for the upcoming block.
 ScheduleFn = Callable[[chex.Numeric], TurnSchedule]
@@ -63,6 +65,8 @@ a_to_b_schedule_fn = get_schedule_fn("a_to_b")
 b_to_a_schedule_fn = get_schedule_fn("b_to_a")
 a_to_b_thrice_schedule_fn = get_schedule_fn("a_to_b_thrice")
 both_speak_schedule_fn = get_schedule_fn("both_speak")
+a_then_b_schedule_fn = get_schedule_fn("a_then_b")
+b_then_a_schedule_fn = get_schedule_fn("b_then_a")
 
 
 @dataclasses.dataclass

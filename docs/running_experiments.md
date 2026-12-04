@@ -92,37 +92,41 @@ uv run python -m training.launch \
 
 Controls who speaks between game acts (`signification/schedule.py`):
 - `a_to_b` (default): Role 0 speaks → Role 1 listens (1 round = 2 stages/act).
-- `b_to_a`: Role 1 speaks → Role 0 listens (1 round = 2 stages/act). *In the guessing game,
-  Role 1 is the observer and Role 0 is the button-presser, so `b_to_a` is the direction
-  where one informative message before Act 0 lets the presser solve the game in 1 act.*
+- `b_to_a`: Role 1 speaks → Role 0 listens (1 round = 2 stages/act). *Use `b_to_a` for
+  `guessing_game` (Role 1 is the observer and Role 0 is the button-presser).*
 - `both_speak`: Both roles speak and listen simultaneously (1 round = 2 stages/act).
+- `a_then_b` / `b_then_a`: Sequential 2-round exchange (`0 -> 1` then `1 -> 0`, or vice
+  versa; 2 rounds = 4 stages/act). *Ideal for `coordinated_guessing_game`, where Round 0
+  pools both private observations and Round 1 coordinates which valid action to press.*
 - `a_to_b_thrice`: Role 0 speaks → Role 1 listens three times per act (3 rounds = 6
   stages/act).
 
-Example running `b_to_a` on a 1-act horizon (where solo play scores `~ -0.08` and ideal
-communication scores `~ +1.00`):
+Example running `b_to_a` on `guessing_game` (`--env.only-games "('guessing_game',)"`) over a
+1-act horizon (where solo play scores `~ -0.08` and ideal communication scores `~ +0.85`):
 
 ```bash
 uv run python -m training.launch \
     --num-iterations 100 \
     --rollout-length 80 \
+    --env.only-games "('guessing_game',)" \
     --schedule.scheme b_to_a \
     pairing:random \
     --pairing.num-agents 20 \
     --pairing.acts-per-episode 1
 ```
 
-Example with `a_to_b_thrice` (6 stages/act × 3 acts/episode = 18 stages/episode, so bump
-`--rollout-length` accordingly):
+Example running `coordinated_guessing_game` under `a_then_b` (4 stages/act × 2 acts/episode
+= 8 stages/episode):
 
 ```bash
 uv run python -m training.launch \
     --num-iterations 100 \
-    --rollout-length 180 \
-    --schedule.scheme a_to_b_thrice \
-    pairing:fixed \
-    --pairing.num-agents 10 \
-    --pairing.acts-per-episode 3
+    --rollout-length 160 \
+    --env.only-games "('coordinated_guessing_game',)" \
+    --schedule.scheme a_then_b \
+    pairing:random \
+    --pairing.num-agents 20 \
+    --pairing.acts-per-episode 2
 ```
 
 ---

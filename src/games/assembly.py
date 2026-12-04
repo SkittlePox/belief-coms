@@ -17,6 +17,7 @@ from typing import Callable, Sequence, Tuple
 import jax
 import jax.numpy as jnp
 
+from games.coordinated_guessing_game import coordinated_guessing_game_spec
 from games.guessing_game import guessing_game_spec
 from games.spec import NUM_ROLES, GameParams, GameSpec, QFunction, boltzmann_policy
 
@@ -24,6 +25,7 @@ GameSpecFn = Callable[[], GameSpec]
 
 GAME_SPECS: dict[str, GameSpecFn] = {
     "guessing_game": guessing_game_spec,
+    "coordinated_guessing_game": coordinated_guessing_game_spec,
 }
 
 

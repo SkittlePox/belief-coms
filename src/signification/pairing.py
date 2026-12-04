@@ -58,14 +58,15 @@ def random_pairing_fn(
 
 def fixed_pairing_fn(
     num_agents: int = 10,
+    game_type_id: int = 0,
     acts_per_episode: int = 10,
 ) -> PairingFn:
     """Deterministic consecutive pairings: agent ``i`` occupies game ``i // 2``, role ``i % 2``
-    (all game type 0) on every episode."""
+    (all ``game_type_id``) on every episode."""
     num_games = num_agents // AGENTS_PER_GAME
     slots = jnp.arange(num_agents)
     fixed = EpisodePairing(
-        game_types=jnp.zeros((num_games,), dtype=jnp.int32),
+        game_types=jnp.full((num_games,), game_type_id, dtype=jnp.int32),
         agent_game=(slots // AGENTS_PER_GAME).astype(jnp.int32),
         agent_role=(slots % AGENTS_PER_GAME).astype(jnp.int32),
         acts_per_episode=jnp.asarray(acts_per_episode, dtype=jnp.int32),
@@ -98,11 +99,13 @@ class FixedPairingConfig:
     """Consecutive agent pairs ``(0, 1), (2, 3), ...`` fixed across episodes (``pairing:fixed``)."""
 
     num_agents: int = 10
+    game_type_id: int = 0
     acts_per_episode: int = 10
 
     def build(self) -> PairingFn:
         return fixed_pairing_fn(
             num_agents=self.num_agents,
+            game_type_id=self.game_type_id,
             acts_per_episode=self.acts_per_episode,
         )
 
