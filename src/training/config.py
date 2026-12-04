@@ -8,10 +8,11 @@ cycle. Every domain config lives with the module it configures.
 from __future__ import annotations
 
 import dataclasses
-from typing import Annotated
+from typing import Annotated, Union
 
 import tyro
 
+from agents.literal_e2e import LiteralE2ECommunicationModelConfig
 from agents.static.static_communication_model import StaticCommunicationModelConfig
 from signification.env import SignificationEnvConfig
 from signification.pairing import PairingConfig, RandomPairingConfig
@@ -20,7 +21,10 @@ from signification.schedule import ScheduleConfig
 # Union over communication models (see agents.communication_model). Every member must expose
 # ``build(env) -> CommunicationModel``. To add a model: give it a package under agents/ with a
 # config like this, and wrap all entries in ``Union[...]``.
-ModelConfig = Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")]
+ModelConfig = Union[
+    Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")],
+    Annotated[LiteralE2ECommunicationModelConfig, tyro.conf.subcommand("literal-e2e")],
+]
 
 
 @dataclasses.dataclass

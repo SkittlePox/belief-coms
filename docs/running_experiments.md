@@ -154,20 +154,27 @@ uv run python scripts/inspect_rollout.py \
 
 ---
 
-## Adding & Selecting New Communication Models
+## Selecting & Adding Communication Models
 
-Currently `ModelConfig` in `src/training/config.py` has a single entry
-(`StaticCommunicationModelConfig`), so `tyro` exposes `--model.*` flags directly without
-requiring a `model:static` subcommand. Once you register additional models in `ModelConfig`
-as a `Union`:
+`ModelConfig` in `src/training/config.py` is a `tyro` subcommand union (`model:static` by
+default, or `model:literal-e2e`):
 
-```python
-ModelConfig = Union[
-    Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")],
-    Annotated[MyNewModelConfig, tyro.conf.subcommand("my-model")],
-]
+```bash
+uv run python -m training.launch \
+    --num-iterations 200 \
+    --rollout-length 120 \
+    --env.only-games "('guessing_game',)" \
+    --schedule.scheme b_to_a \
+    pairing:random \
+    --pairing.num-agents 20 \
+    --pairing.acts-per-episode 1 \
+    model:literal-e2e \
+    --model.speaker.trunk-dims "(128, 128)" \
+    --model.listener.trunk-dims "(128, 128)"
 ```
 
-`tyro` will automatically expose `model:static` and `model:my-model` subcommands on both
-`training.launch` and `scripts/inspect_rollout.py` (check `--help` at any time to see the
-active CLI tree).
+To add a new model, create a subpackage under `src/agents/` exposing `build(env) ->
+CommunicationModel` and add an `Annotated[..., tyro.conf.subcommand("...")]` entry to
+`ModelConfig` in `src/training/config.py`. Any scalar metrics returned from `model.update`
+are automatically streamed to W&B alongside `env/*` metrics without modifying
+`training/wandb_log.py` (check `--help` at any time to inspect the active CLI tree).

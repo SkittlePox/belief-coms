@@ -1,4 +1,4 @@
-# Agent notes (revised 2026-12-02)
+# Agent notes (revised 2026-12-04)
 
 Where the agents stand and what is still open.
 
@@ -7,11 +7,16 @@ The training loop sees the agents only through the `CommunicationModel` protocol
 `training/config.py`:
 - `model:static`: `StaticCommunicationModel` (`static/static_communication_model.py`)
   never learns; a reference for checking `SignificationEnv`, the loop and logging.
+- `model:literal-e2e`: `LiteralE2ECommunicationModel` (`literal_e2e/`) trains two
+  independent populations (`LiteralSpeakerAgent` + `LiteralListenerAgent`) end-to-end with
+  semi-MDP GAE and IPPO.
 
 A new speaker/listener design is a new model (a package here, added to `ModelConfig`),
-not a change to `training/`. `tests/test_communication_models.py` checks every model in
-`ModelConfig` against the protocol. Shared RL / PPO / GAE building blocks live in top-level
-`src/rl/` (`advantages.py`, `ppo_update.py`, `optimizer.py`).
+not a change to `training/`. Model-specific W&B metrics (e.g. `speaker/*`, `listener/*`,
+`rl/*`) are returned directly in `CommunicationModel.update`'s `metrics` dict and streamed
+automatically by `training/wandb_log.py`. `tests/test_communication_models.py` checks every
+model in `ModelConfig` against the protocol. Shared RL / PPO / GAE building blocks live in
+top-level `src/rl/` (`advantages.py`, `ppo_update.py`, `optimizer.py`).
 
 ## Current agents (`s0_primary/`)
 

@@ -73,7 +73,8 @@ From smallest to largest unit:
 ### `src/agents/` — Communication Models
 
 - **[communication_model.py](../src/agents/communication_model.py):** Defines `Trajectory` and the `CommunicationModel` protocol (`init`, `act`, `update`).
-- **[static/](../src/agents/static/static_communication_model.py):** `StaticCommunicationModel` — parameter-free null communication baseline (`StepActions.passthrough` with constant utterances).
+- **[static/](../src/agents/static/static_communication_model.py)** (`model:static`): `StaticCommunicationModel` — parameter-free null communication baseline (`StepActions.passthrough` with constant utterances).
+- **[literal_e2e/](../src/agents/literal_e2e/)** (`model:literal-e2e`): `LiteralE2ECommunicationModel` — end-to-end IPPO baseline pairing `LiteralSpeakerAgent` (`(b_e, b̄_o, b̿_e) -> (MultivariateNormalDiag, V)`) and `LiteralListenerAgent` (`(u, b_e, b̄_o) -> (Dirichlet(b_e'), Dirichlet(b̄_o'), V)` with bounded `(1, 101)` concentrations), returning `speaker/*`, `listener/*`, and `rl/*` metrics directly from `update`.
 - **[s0_primary/](../src/agents/s0_primary/):** Building blocks for pragmatic RSA-style neural communication (not yet wired into a `CommunicationModel`; see [src/agents/NOTES.md](../src/agents/NOTES.md)):
   - `s0_utterance_agents.py`: literal speaker network $b_e \to (\mathcal{N}(\mu, \text{diag}(\sigma^2)), V)$.
   - `l0_belief_proposals.py`: listener proposal network $(b_e, \bar{b}_o, \bar{\bar{b}}_e) \to (K \text{ Dirichlets}, \text{prior logits}, V)$.
@@ -89,7 +90,7 @@ From smallest to largest unit:
 
 ---
 
-## 3. Test Suite (215 Tests)
+## 3. Test Suite (227 Tests)
 
 | File | Count | Coverage |
 | :--- | :---: | :--- |
@@ -98,10 +99,11 @@ From smallest to largest unit:
 | [test_advantages.py](../tests/test_advantages.py) | 18 | `per_step` and `per_act` semi-MDP GAE across single-round, multi-round, alternating-speaker, episode-boundary, cut-off, and early-terminated games |
 | [test_signification_env.py](../tests/test_signification_env.py) | 15 | Reset observation updates, utterance/belief routing, `has_utterance`, terminal-game masking, interior unsafe listeners, `FloatingPointError` tripwire |
 | [test_agents.py](../tests/test_agents.py) | 12 | `s0_primary` speaker, `L0` proposal network, `L0PragmaticListener` posterior/gradients/`evaluate`/`joint_log_prob`, `execute_agents` |
+| [test_literal_e2e.py](../tests/test_literal_e2e.py) | 9 | `LiteralListenerAgent`, `LiteralSpeakerAgent`, population PPO updates, and end-to-end jitted `make_train` + W&B metric streaming |
+| [test_communication_models.py](../tests/test_communication_models.py) | 7 | Protocol contract (`act`, jitted rollout+update, `make_train` tracing) run automatically for every entry in `ModelConfig` (`static`, `literal-e2e`) |
 | [test_signification_harness.py](../tests/test_signification_harness.py) | 5 | Multi-episode rollouts under `"keep"` and `"oracle"` modes in `tests/signification_harness.py` |
 | [test_ppo_update.py](../tests/test_ppo_update.py) | 5 | Default `(pi, value)` PPO, `L0PragmaticListener` custom `eval_fn` + composite actions, auxiliary losses, off-mask vs. active-step `NaN` handling |
 | [test_coordinated_guessing_game.py](../tests/test_coordinated_guessing_game.py) | 5 | Dynamics rules, 24-permutation Q equivariance, multi-game padding with `guessing_game`, and 3 empirical coordination tiers |
-| [test_communication_models.py](../tests/test_communication_models.py) | 4 | Protocol contract (`act`, jitted rollout+update, `make_train` tracing) run automatically for every entry in `ModelConfig` |
 | [test_training_logging.py](../tests/test_training_logging.py) | 2 | Cross-rollout episode return carry and ordered `jax.debug.callback` W&B streaming under `jax.jit` |
 
 ---
