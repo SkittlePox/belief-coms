@@ -183,8 +183,5 @@ def main(
 if __name__ == "__main__":
     tyro.cli(
         main,
-        config=(
-            tyro.conf.UsePythonSyntaxForLiteralCollections,
-            tyro.conf.FlagConversionOff,
-        ),
+        config=(tyro.conf.FlagConversionOff,),
     )

@@ -98,17 +98,20 @@ Controls who speaks between game acts (`signification/schedule.py`):
 - `a_then_b` / `b_then_a`: Sequential 2-round exchange (`0 -> 1` then `1 -> 0`, or vice
   versa; 2 rounds = 4 stages/act). *Ideal for `coordinated_guessing_game`, where Round 0
   pools both private observations and Round 1 coordinates which valid action to press.*
+- `a_then_b_twice`: Two full back-and-forth cycles (`0 -> 1, 1 -> 0, 0 -> 1, 1 -> 0`;
+  4 rounds = 8 stages/act), allowing both roles a second listener update after hearing the
+  partner's response.
 - `a_to_b_thrice`: Role 0 speaks → Role 1 listens three times per act (3 rounds = 6
   stages/act).
 
-Example running `b_to_a` on `guessing_game` (`--env.only-games "('guessing_game',)"`) over a
+Example running `b_to_a` on `guessing_game` (`--env.games guessing_game`) over a
 1-act horizon (where solo play scores `~ -0.08` and ideal communication scores `~ +0.85`):
 
 ```bash
 uv run python -m training.launch \
     --num-iterations 100 \
     --rollout-length 80 \
-    --env.only-games "('guessing_game',)" \
+    --env.games guessing_game \
     --schedule.scheme b_to_a \
     pairing:random \
     --pairing.num-agents 20 \
@@ -122,7 +125,7 @@ Example running `coordinated_guessing_game` under `a_then_b` (4 stages/act × 2 
 uv run python -m training.launch \
     --num-iterations 100 \
     --rollout-length 160 \
-    --env.only-games "('coordinated_guessing_game',)" \
+    --env.games coordinated_guessing_game \
     --schedule.scheme a_then_b \
     pairing:random \
     --pairing.num-agents 20 \
@@ -163,14 +166,14 @@ default, or `model:literal-e2e`):
 uv run python -m training.launch \
     --num-iterations 200 \
     --rollout-length 120 \
-    --env.only-games "('guessing_game',)" \
+    --env.games guessing_game \
     --schedule.scheme b_to_a \
     pairing:random \
     --pairing.num-agents 20 \
     --pairing.acts-per-episode 1 \
     model:literal-e2e \
-    --model.speaker.trunk-dims "(128, 128)" \
-    --model.listener.trunk-dims "(128, 128)"
+    --model.speaker.trunk-dims 128 128 \
+    --model.listener.trunk-dims 128 128
 ```
 
 To add a new model, create a subpackage under `src/agents/` exposing `build(env) ->

@@ -53,7 +53,7 @@ This creates `.venv`, installs dependencies, and installs `belief-coms` in edita
 uv run python -m training.launch \
     --num-iterations 50 \
     --rollout-length 120 \
-    --env.only-games "('guessing_game',)" \
+    --env.games guessing_game \
     --schedule.scheme b_to_a \
     pairing:fixed \
     --pairing.num-agents 40 \
@@ -67,7 +67,7 @@ uv run python -m training.launch \
     --wandb.mode online \
     --num-iterations 200 \
     --rollout-length 160 \
-    --env.only-games "('coordinated_guessing_game',)" \
+    --env.games coordinated_guessing_game \
     --schedule.scheme a_then_b \
     pairing:random \
     --pairing.num-agents 20 \

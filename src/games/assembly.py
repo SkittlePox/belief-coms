@@ -12,7 +12,7 @@ temperature of their Boltzmann policies (e.g. ``games.guessing_game.guessing_gam
     dispatching to the right per-role Q function via ``lax.switch`` (traced indices ok).
 """
 
-from typing import Callable, Sequence, Tuple
+from typing import Callable, Literal, Sequence, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -22,8 +22,9 @@ from games.guessing_game import guessing_game_spec
 from games.spec import NUM_ROLES, GameParams, GameSpec, QFunction, boltzmann_policy
 
 GameSpecFn = Callable[[], GameSpec]
+GameName = Literal["guessing_game", "coordinated_guessing_game"]
 
-GAME_SPECS: dict[str, GameSpecFn] = {
+GAME_SPECS: dict[GameName, GameSpecFn] = {
     "guessing_game": guessing_game_spec,
     "coordinated_guessing_game": coordinated_guessing_game_spec,
 }

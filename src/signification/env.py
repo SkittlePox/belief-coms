@@ -48,6 +48,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
+from games.assembly import GAME_SPECS, GameName, assemble_games
 from games.belief_updates import (
     initial_belief,
     initial_partner_belief,
@@ -606,7 +607,7 @@ class SignificationEnvConfig:
     """Configuration for building ``SignificationEnv``."""
 
     utterance_dim: int = 12
-    only_games: Tuple[str, ...] = ()
+    games: Tuple[GameName, ...] = ()
 
     def build(
         self,
@@ -614,9 +615,7 @@ class SignificationEnvConfig:
         pairing_fn: PairingFn,
         schedule_fn: ScheduleFn,
     ) -> SignificationEnv:
-        from games.assembly import GAME_SPECS, assemble_games
-
-        game_names = self.only_games or tuple(GAME_SPECS.keys())
+        game_names = self.games or tuple(GAME_SPECS.keys())
         specs = [GAME_SPECS[name] for name in game_names]
         stacked_params, policy_bundle = assemble_games(specs)
 
