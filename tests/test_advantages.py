@@ -1,4 +1,4 @@
-"""Tests for the staged semi-MDP GAE helpers (agents/rl/advantages.py).
+"""Tests for the staged semi-MDP GAE helpers (rl/advantages.py).
 
 Covers both ``discount_mode="per_step"`` and ``discount_mode="per_act"`` across single-round
 schedules, episode boundaries, cut-off rollout trimming, per-agent decision masking,
@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from agents.communication_model import Trajectory
-from agents.rl.advantages import GAEConfig, belief_gae, decision_masks, masked_gae, utterance_gae
+from rl.advantages import GAEConfig, belief_gae, decision_masks, masked_gae, utterance_gae
 from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
 
 GAMMA = 0.9

@@ -15,10 +15,10 @@ IDs so they can be referenced in discussion; delete them when resolved.
 - Tests pass (215: 119 belief-updates, 15 signification env, 5 signification harness, 30 Q
   policies, 5 coordinated guessing game, 18 GAE, 5 PPO update, 12 agents, 4
   communication-model contract, 2 training logging).
-- Package layout is organized as a strict DAG: `games` → `signification` → `agents` →
-  `training` (plus `viz` for spline rendering and matplotlib plots).
+- Package layout is organized as a strict DAG: `games` → `signification` → `rl` → `agents`
+  → `training` (plus `viz` for spline rendering and matplotlib plots).
 - `static` is currently the only wired `CommunicationModel`; the inferential networks in
-  `agents/s0_primary/` and generalized RL/PPO utilities in `agents/rl/` are ready to wire.
+  `agents/s0_primary/` and generalized RL/PPO utilities in `rl/` are ready to wire.
 - Belief-producing listeners must respect state-support invariants (D3 / B5).
 - Two DecPOMDP games are registered in `games/assembly.py`: `guessing_game` (one-way
   observation fusion under `b_to_a`) and `coordinated_guessing_game` (bidirectional
@@ -72,17 +72,19 @@ and [launch.py](../src/training/launch.py) prints run-wide summaries.
 
 ---
 
-## `agents`
+## `agents` & `rl`
 
-See [src/agents/NOTES.md](../src/agents/NOTES.md) for `s0_primary/` and `StepActions`.
-Shared RL helpers live in `agents/rl/`:
-- [advantages.py](../src/agents/rl/advantages.py): `GAEConfig` (`discount_mode="per_step"`
+See [src/agents/NOTES.md](../src/agents/NOTES.md) for `s0_primary/` and `StepActions`, and
+[src/rl/NOTES.md](../src/rl/NOTES.md) for rollout truncation notes. Each communication model
+lives in its own subpackage under `src/agents/`; shared RL helpers live in top-level
+`src/rl/`:
+- [advantages.py](../src/rl/advantages.py): `GAEConfig` (`discount_mode="per_step"`
   default or `"per_act"`), `in_completed_episode`, `decision_masks`, `masked_gae`,
   `utterance_gae`, `belief_gae`.
-- [ppo_update.py](../src/agents/rl/ppo_update.py): `init_population`,
+- [ppo_update.py](../src/rl/ppo_update.py): `init_population`,
   `batched_train_states`, `execute_agents`, and `update_population` (supports custom
   `eval_fn` for composite actions, multi-network parameter trees and auxiliary losses).
-- [optimizer.py](../src/agents/rl/optimizer.py): `OptimizerConfig`.
+- [optimizer.py](../src/rl/optimizer.py): `OptimizerConfig`.
 
 **D3. What is a listener belief action?** A listener whose adopted belief drops support on
 a non-ruled-out state triggers the env's `0/0 -> NaN` observation-update tripwire (B5),

@@ -21,6 +21,7 @@ build-backend = "hatchling.build"
 packages = [
     "src/agents",
     "src/games",
+    "src/rl",
     "src/signification",
     "src/training",
     "src/viz",

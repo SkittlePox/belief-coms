@@ -88,6 +88,6 @@ class CommunicationModel(Protocol):
         """Train on one rollout; returns the new state and a dict of scalar metrics.
 
         The rollout usually ends partway through an episode. A model that needs whole
-        returns can trim to ``agents.rl.advantages.in_completed_episode``.
+        returns can trim to ``rl.advantages.in_completed_episode``.
         """
         ...

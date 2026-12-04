@@ -40,13 +40,15 @@ and targets must be masked out in the loss with the same ``active`` mask.
 from __future__ import annotations
 
 import dataclasses
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import jax
 import jax.numpy as jnp
 
-from agents.communication_model import Trajectory
 from signification.env import BELIEF_STAGE, UTTERANCE_STAGE
+
+if TYPE_CHECKING:
+    from agents.communication_model import Trajectory
 
 DiscountMode = Literal["per_step", "per_act"]
 

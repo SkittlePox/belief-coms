@@ -4,7 +4,7 @@ A library for ``CommunicationModel.update`` implementations: a model initializes
 population with ``batched_train_states`` (or ``init_population`` for multi-network /
 composite parameter trees) and calls ``update_population`` once per population it trains
 with PPO, passing that population's rollout data and its advantages/targets
-(``agents.rl.advantages``).
+(``rl.advantages``).
 
 Independence & vmap
 -------------------
@@ -30,7 +30,7 @@ An agent decides for a population only on some steps: its own stage, when the en
 row, and within completed episodes. We recompute on EVERY stored step (cheap, and keeps
 shapes uniform) but the loss is a **masked mean** over just the agent's decisions -- the
 same mask used to build its advantages. Entries off the mask are not guaranteed finite
-(their targets are garbage; see ``agents.rl.advantages``), so floating-point recompute
+(their targets are garbage; see ``rl.advantages``), so floating-point recompute
 leaves are ``nan_to_num``-ed before entering the graph (``0 * NaN = NaN`` would otherwise
 poison gradients), while integer/boolean leaves (e.g. discrete choice indices) are left
 untouched.

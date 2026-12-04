@@ -1,5 +1,5 @@
 """Tests for the s0_primary networks (agents/s0_primary/) and the single-module population
-executor (agents/rl/ppo_update.py).
+executor (rl/ppo_update.py).
 
 Run with::
 
@@ -13,10 +13,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from agents.rl.ppo_update import execute_agents
 from agents.s0_primary.l0_belief_proposals import L0BeliefProposalConfig
 from agents.s0_primary.l0_pragmatic_listener import L0PragmaticListener, joint_log_prob
 from agents.s0_primary.s0_utterance_agents import S0UtteranceAgentConfig
+from rl.ppo_update import execute_agents
 
 BELIEF_DIM = 5
 UTTERANCE_ACTION_DIM = 12

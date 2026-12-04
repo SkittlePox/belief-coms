@@ -10,8 +10,8 @@ The training loop sees the agents only through the `CommunicationModel` protocol
 
 A new speaker/listener design is a new model (a package here, added to `ModelConfig`),
 not a change to `training/`. `tests/test_communication_models.py` checks every model in
-`ModelConfig` against the protocol. Shared RL / PPO / GAE building blocks live in
-`agents/rl/` (`advantages.py`, `ppo_update.py`, `optimizer.py`).
+`ModelConfig` against the protocol. Shared RL / PPO / GAE building blocks live in top-level
+`src/rl/` (`advantages.py`, `ppo_update.py`, `optimizer.py`).
 
 ## Current agents (`s0_primary/`)
 
@@ -34,7 +34,7 @@ L0 pragmatic listener, `s0_primary/l0_pragmatic_listener.py`
 - Outputs: the K proposed speaker beliefs, a Categorical over them, the proposal network's
   Dirichlets and value. `evaluate` re-runs it on stored proposals; `joint_log_prob` is the
   PPO log-prob of the whole action (K proposals, then the chosen index), compatible with
-  `agents.rl.ppo_update.update_population(..., eval_fn=...)`.
+  `rl.ppo_update.update_population(..., eval_fn=...)`.
 - Not yet wired into a `CommunicationModel`.
 
 ## What `SignificationEnv.step` asks of a `CommunicationModel`

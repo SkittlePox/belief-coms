@@ -32,9 +32,9 @@ I think this is the end of stacked_signification_decpomdp.py. I'll need to build
 
 ### Reading order
 
-1. `src/games/spec.py`, `src/games/guessing_game.py`, `src/games/belief_updates.py`
+1. `src/games/spec.py`, `src/games/guessing_game.py`, `src/games/coordinated_guessing_game.py`, `src/games/belief_updates.py`
 2. `src/signification/schedule.py`, `src/signification/pairing.py`, `src/signification/env.py`
-3. `src/agents/communication_model.py`, `src/agents/static/static_communication_model.py`, `src/agents/s0_primary/`
+3. `src/rl/advantages.py`, `src/rl/ppo_update.py`, `src/agents/communication_model.py`, `src/agents/static/static_communication_model.py`, `src/agents/s0_primary/`
 4. `src/training/config.py`, `src/training/rollout.py`, `src/training/train.py`
 
 # Installation
@@ -47,7 +47,7 @@ uv sync
 ```
 
 This creates the `.venv`, installs all dependencies, and installs `belief-coms`
-itself in editable mode — the `src/` packages (`games`, `signification`, `agents`,
+itself in editable mode — the `src/` packages (`games`, `signification`, `rl`, `agents`,
 `training`, `viz`) become importable from anywhere, with source changes picked up
 immediately (no reinstall needed). No `PYTHONPATH` required.
 
@@ -58,7 +58,7 @@ If you add a new top-level package under `src/`, add it to
 # Running
 
 The project is installed as an **editable package** (`uv sync`), so the
-top-level packages (`games.*`, `signification.*`, `agents.*`, `training.*`, `viz.*`)
+top-level packages (`games.*`, `signification.*`, `rl.*`, `agents.*`, `training.*`, `viz.*`)
 are importable from anywhere — no `PYTHONPATH` needed. Run modules by dotted path
 from any directory:
 

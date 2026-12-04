@@ -1,4 +1,4 @@
-"""Tests for the population TrainState and PPO helpers (agents/rl/ppo_update.py).
+"""Tests for the population TrainState and PPO helpers (rl/ppo_update.py).
 
 Verifies both the default single-module ``(pi, value)`` path and the generalized
 ``eval_fn`` path (composite pytree actions, multi-module parameter trees such as
@@ -14,11 +14,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from agents.rl.optimizer import OptimizerConfig
-from agents.rl.ppo_update import PPOConfig, PolicyEval, batched_train_states, init_population, update_population
 from agents.s0_primary.l0_belief_proposals import L0BeliefProposalConfig
 from agents.s0_primary.l0_pragmatic_listener import L0PragmaticListener, joint_log_prob
 from agents.s0_primary.s0_utterance_agents import S0UtteranceAgentConfig
+from rl.optimizer import OptimizerConfig
+from rl.ppo_update import PPOConfig, PolicyEval, batched_train_states, init_population, update_population
 
 NUM_STEPS = 4
 NUM_AGENTS = 3
