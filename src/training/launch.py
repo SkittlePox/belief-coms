@@ -12,6 +12,7 @@ import tyro
 import jax
 from training.config import ExperimentConfig
 from training.train import make_train
+from training.wandb_log import format_run_summary, summarize_run_metrics
 
 
 # WandbConfig lives here, not in config.py: only main() consumes it (wandb.init), so
@@ -51,7 +52,12 @@ def main(
     # Build and JIT-compile the training function from the config, then run under the seeded RNG.
     rng = jax.random.key(experiment_config.jax_seed)
     train = jax.jit(make_train(experiment_config))
-    jax.block_until_ready(train(rng))
+    result = jax.block_until_ready(train(rng))
+
+    summary = summarize_run_metrics(result["metrics"])
+    if wandb.run is not None:
+        wandb.run.summary.update({k: v for k, v in summary.items() if v == v})
+    print(format_run_summary(summary))
 
     run.finish()
 

@@ -79,3 +79,6 @@ Other entry points follow the same pattern, e.g.:
 uv run python -m games.guessing_game
 uv run python -m games.assembly
 ```
+
+See [docs/running_experiments.md](docs/running_experiments.md) for worked CLI examples
+(local baselines, live W&B runs, turn schedules, rollout sizing, and trajectory inspection).

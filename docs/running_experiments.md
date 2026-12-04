@@ -1,0 +1,169 @@
+# Running Experiments & Rollouts
+
+Practical reference for launching runs with `training.launch` and inspecting trajectories
+with `scripts/inspect_rollout.py`.
+
+---
+
+## Units of Time & Sizing `--rollout-length`
+
+`SignificationEnv.step` advances by **one communicative stage** (`UTTERANCE_STAGE` or
+`BELIEF_STAGE`), so `--rollout-length` counts **stages**, not game acts:
+
+| Unit | Size | Controlled by |
+| :--- | :--- | :--- |
+| **Stage** | 1 `env.step` call (`UTTERANCE` or `BELIEF`) | — |
+| **Round** | **2 stages** (`UTTERANCE` then `BELIEF`) | — |
+| **Act** | **`2 × num_rounds` stages** (games step on the final round's `BELIEF` stage) | `--schedule.scheme` (`1` round = 2 stages for `a_to_b`, `b_to_a`, `both_speak`; `3` rounds = 6 stages for `a_to_b_thrice`) |
+| **Episode** | **`acts_per_episode` acts** = `2 × num_rounds × acts_per_episode` stages | `--pairing.acts-per-episode` |
+| **Rollout** | `--rollout-length` stages per outer iteration | `--rollout-length` |
+| **Run** | `--num-iterations` outer iterations | `--num-iterations` |
+
+> **Rule of thumb:** Pick `--rollout-length` to span at least 1–2 full episodes
+> (`>= 2 * num_rounds * acts_per_episode`) so PPO's `in_completed_episode` trim has
+> completed episodes to train on in every iteration. (`summarize_rollout` carries partial
+> episode returns across rollout boundaries either way, so `env/episode_return` is always
+> exact.)
+
+Note on `tyro` subcommands: top-level flags (`--num-iterations`, `--rollout-length`,
+`--schedule.scheme`, `--wandb.*`) go **before** subcommands like `pairing:fixed` or
+`pairing:random`, while subcommand flags (`--pairing.*`) go **after** the subcommand.
+
+---
+
+## Example Runs
+
+### 1. Local No-Communication Baseline (No W&B Upload)
+
+Evaluates empirical guessing-game returns when communication is a complete no-op
+(`StaticCommunicationModel`, the current default model) over a tight 2-act horizon:
+
+```bash
+uv run python -m training.launch \
+    --jax-seed 42 \
+    --num-iterations 50 \
+    --rollout-length 120 \
+    pairing:fixed \
+    --pairing.num-agents 40 \
+    --pairing.acts-per-episode 2
+```
+
+**What this does:**
+- Pairs 40 agents into 20 fixed dyadic games (`(0, 1), (2, 3), ...`).
+- Under default `a_to_b` (2 stages/act) and `acts-per-episode 2` (4 stages/episode), each
+  120-stage rollout completes `30` episode batches (`30 × 20 = 600` game-episodes per
+  iteration, `30,000` game-episodes total).
+- Keeps `--wandb.mode disabled` (the default), JIT-compiles the full scan, and prints the
+  exact episode-weighted `env/episode_return` and `env/reward_per_act` summary locally.
+
+---
+
+### 2. Streaming Live Metrics to a Weights & Biases Dashboard
+
+Runs a population with random re-pairing and role re-assignment at every episode boundary
+and streams per-iteration metrics live to W&B:
+
+```bash
+uv run python -m training.launch \
+    --num-iterations 200 \
+    --rollout-length 120 \
+    --wandb.mode online \
+    --wandb.entity signification-team \
+    --wandb.project belief-coms \
+    --wandb.notes "Guessing game random-pairing baseline, horizon=3" \
+    pairing:random \
+    --pairing.num-agents 20 \
+    --pairing.acts-per-episode 3
+```
+
+**What this does:**
+- `pairing:random` shuffles all 20 agents across 10 games and roles `(0, 1)` at the start
+  of each 3-act episode.
+- `--wandb.mode online` creates a W&B run and uses `jax.debug.callback(..., ordered=True)`
+  inside the jitted scan (`training/wandb_log.py`) to stream `env/episode_return`,
+  `env/reward_per_act`, `env/completed_episodes`, `env/num_acts` (plus any metrics returned
+  by `model.update`) at every iteration `step = 0 .. 199`.
+- At the end of the run, writes exact run-wide averages/totals to `wandb.run.summary`.
+  (Use `--wandb.mode offline` to record locally and sync later with `wandb sync`.)
+
+---
+
+### 3. Switching Communication Schedules (`--schedule.scheme`)
+
+Controls who speaks between game acts (`signification/schedule.py`):
+- `a_to_b` (default): Role 0 speaks → Role 1 listens (1 round = 2 stages/act).
+- `b_to_a`: Role 1 speaks → Role 0 listens (1 round = 2 stages/act). *In the guessing game,
+  Role 1 is the observer and Role 0 is the button-presser, so `b_to_a` is the direction
+  where one informative message before Act 0 lets the presser solve the game in 1 act.*
+- `both_speak`: Both roles speak and listen simultaneously (1 round = 2 stages/act).
+- `a_to_b_thrice`: Role 0 speaks → Role 1 listens three times per act (3 rounds = 6
+  stages/act).
+
+Example running `b_to_a` on a 1-act horizon (where solo play scores `~ -0.08` and ideal
+communication scores `~ +1.00`):
+
+```bash
+uv run python -m training.launch \
+    --num-iterations 100 \
+    --rollout-length 80 \
+    --schedule.scheme b_to_a \
+    pairing:random \
+    --pairing.num-agents 20 \
+    --pairing.acts-per-episode 1
+```
+
+Example with `a_to_b_thrice` (6 stages/act × 3 acts/episode = 18 stages/episode, so bump
+`--rollout-length` accordingly):
+
+```bash
+uv run python -m training.launch \
+    --num-iterations 100 \
+    --rollout-length 180 \
+    --schedule.scheme a_to_b_thrice \
+    pairing:fixed \
+    --pairing.num-agents 10 \
+    --pairing.acts-per-episode 3
+```
+
+---
+
+### 4. Step-by-Step Trajectory Inspection (`scripts/inspect_rollout.py`)
+
+Accepts the **exact same `ExperimentConfig` flags** as `training.launch` (without
+`--wandb.*`), plus `--num-steps` and `--max-vector-dims`, and prints every stage in full:
+
+```bash
+uv run python scripts/inspect_rollout.py \
+    --num-steps 8 \
+    --schedule.scheme b_to_a \
+    pairing:fixed \
+    --pairing.num-agents 4 \
+    --pairing.acts-per-episode 4
+```
+
+**What this shows:**
+- Initial pairing, true game states, and post-reset-observation beliefs `(b_e, b̄_o, b̿_e)`.
+- Each `UTTERANCE` and `BELIEF` stage: which agents are `acting` vs `not acting`, emitted
+  and heard utterances (with `<silent>` whenever `has_utterance` is `False`), game actions,
+  observations, rewards, terminal-game masking once a game enters state `3`, and re-pairing
+  at episode boundaries (`done=True`).
+
+---
+
+## Adding & Selecting New Communication Models
+
+Currently `ModelConfig` in `src/training/config.py` has a single entry
+(`StaticCommunicationModelConfig`), so `tyro` exposes `--model.*` flags directly without
+requiring a `model:static` subcommand. Once you register additional models in `ModelConfig`
+as a `Union`:
+
+```python
+ModelConfig = Union[
+    Annotated[StaticCommunicationModelConfig, tyro.conf.subcommand("static")],
+    Annotated[MyNewModelConfig, tyro.conf.subcommand("my-model")],
+]
+```
+
+`tyro` will automatically expose `model:static` and `model:my-model` subcommands on both
+`training.launch` and `scripts/inspect_rollout.py` (check `--help` at any time to see the
+active CLI tree).

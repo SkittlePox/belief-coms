@@ -12,8 +12,9 @@ IDs so they can be referenced in discussion; delete them when resolved.
 
 ## Headline
 
-- Tests pass (206: 119 belief-updates, 13 signification env, 5 signification harness, 30 Q
-  policies, 18 GAE, 5 PPO update, 12 agents, 4 communication-model contract).
+- Tests pass (210: 119 belief-updates, 15 signification env, 5 signification harness, 30 Q
+  policies, 18 GAE, 5 PPO update, 12 agents, 4 communication-model contract, 2 training
+  logging).
 - Package layout is organized as a strict DAG: `games` → `signification` → `agents` →
   `training` (plus `viz` for spline rendering and matplotlib plots).
 - `static` is currently the only wired `CommunicationModel`; the inferential networks in
@@ -62,11 +63,10 @@ knows only `SignificationEnv` and the `CommunicationModel` protocol
   utterances, beliefs handed back unchanged via `StepActions.passthrough`.
 
 [test_communication_models.py](../tests/test_communication_models.py) runs the protocol
-contract against every model in `ModelConfig`.
-
-**G5. No wandb logging.** [wandb_log.py](../src/training/wandb_log.py) is empty,
-`train.py` collects no env-side metrics outside `model.update`, and `launch.py` discards
-what `train()` returns.
+contract against every model in `ModelConfig`. Per-iteration env and model metrics
+(`env/episode_return`, `env/reward_per_act`, `env/completed_episodes`, `env/num_acts`) are
+streamed to W&B in scan order via `jax.debug.callback` ([wandb_log.py](../src/training/wandb_log.py)),
+and [launch.py](../src/training/launch.py) prints run-wide summaries.
 
 ---
 
@@ -95,9 +95,12 @@ support-restricted distribution).
 
 ## `signification`
 
-**B5. Zero-support listener beliefs trip `NaN` on subsequent acts.** `_step_belief_stage`
-adopts `actions.listener_beliefs.ego` verbatim; if a belief assigns exact zero mass to the
-true state, the next observation divides `0/0` and sets beliefs to `NaN` by design.
+**B5. Zero-support listener beliefs trigger the non-finite belief tripwire.** `_step_belief_stage`
+adopts `actions.listener_beliefs` verbatim (arbitrary positive simplex beliefs work,
+including placing mass on terminal states or un-ruling-out prior observations); if a belief
+assigns exact zero mass to a non-ruled-out state or violates support inclusion, the next
+observation divides `0/0 -> NaN` by design and `_check_finite_beliefs` immediately raises
+`FloatingPointError`.
 
 **G6. Single-game-type episode pairings.** `random_pairing_fn` and `fixed_pairing_fn` in
 [pairing.py](../src/signification/pairing.py) assign one constant `game_type_id` across all

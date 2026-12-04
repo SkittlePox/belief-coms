@@ -2,21 +2,21 @@
 
 `src/training/` is the model-agnostic outer runner (`config.py`, `rollout.py`, `train.py`,
 `launch.py`, `wandb_log.py`). It knows only `SignificationEnv` and the `CommunicationModel`
-protocol, and is otherwise **walled off** while work focuses on `games/`, `signification/`,
-and `agents/`.
+protocol, and is **walled off** while work focuses on `games/`, `signification/`, and
+`agents/`.
 
-## Remaining work in `training/`
+## Current capabilities
 
-1. **W&B logging (`wandb_log.py`, `train.py`, `launch.py`):**
-   - Stream per-iteration metrics from `_update_step` (e.g. via `jax.debug.callback` when
-     `wandb_config.mode != "disabled"`) instead of discarding `train(rng)`'s return value.
-2. **Model-agnostic env & communication metrics (`rollout.py`, `train.py`):**
-   - `rollout.py` currently discards `StepInfo` (`acted`, `post_comm_beliefs`) and
-     `train.py` only surfaces `model.update`'s metrics.
-   - Add outer-loop metrics computed independently of the `CommunicationModel`: reward per
-     act, episode return, terminal/solve rate, pre- vs. post-comm true-state belief gain,
-     partner-estimate error, NaN-belief tripwire rate, and completed-episode / kept-stage
-     fraction.
+- **JIT-compiled training (`train.py`, `launch.py`):** `make_train(experiment_config)` is
+  compiled end-to-end with `jax.jit`.
+- **Model-agnostic rollout metrics (`rollout.py`):** `summarize_rollout` carries
+  per-agent cumulative episode returns across rollout boundaries and reports
+  `env/episode_return`, `env/reward_per_act`, `env/completed_episodes`, and `env/num_acts`
+  for every `CommunicationModel` (including `model:static`).
+- **Ordered W&B streaming + run summary (`wandb_log.py`, `launch.py`):** `log_step`
+  streams per-iteration metrics from inside `jax.lax.scan` via
+  `jax.debug.callback(..., ordered=True)` whenever `wandb.run` is active, and `launch.py`
+  prints exact episode-weighted run summaries to stdout and `wandb.run.summary`.
 
 ## Future seam touchpoints (only when needed by `signification/` or `agents/`)
 

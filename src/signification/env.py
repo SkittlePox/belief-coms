@@ -69,6 +69,26 @@ def _sample_probs(key, probs):
     return jax.random.categorical(key, jnp.log(probs))
 
 
+def _raise_nonfinite_beliefs(where: str, beliefs: "AgentBeliefs") -> "AgentBeliefs":
+    bad = {
+        level: [i for i in range(arr.shape[0]) if not bool(jnp.isfinite(arr[i]).all())]
+        for level, arr in zip(beliefs._fields, beliefs)
+    }
+    bad = {level: agents for level, agents in bad.items() if agents}
+    raise FloatingPointError(f"Non-finite belief tripwire triggered at {where}: {bad}")
+
+
+def _check_finite_beliefs(beliefs: "AgentBeliefs", where: str) -> "AgentBeliefs":
+    """Raise ``FloatingPointError`` if any belief level contains NaN or Inf (zero cost when finite)."""
+    nonfinite = (~jnp.isfinite(beliefs.ego).all()) | (~jnp.isfinite(beliefs.partner).all()) | (~jnp.isfinite(beliefs.second_order).all())
+    return jax.lax.cond(
+        nonfinite,
+        lambda b: jax.experimental.io_callback(partial(_raise_nonfinite_beliefs, where), b, b, ordered=True),
+        lambda b: b,
+        beliefs,
+    )
+
+
 class AgentBeliefs(NamedTuple):
     """All three tracked belief levels over ``[S]`` states, indexed by holder ``[num_agents, S]``."""
 
@@ -387,9 +407,13 @@ class SignificationEnv:
             agent_actions,
             act_step == 0,
         )
+        updated_beliefs = _check_finite_beliefs(
+            AgentBeliefs(ego=next_ego, partner=next_partner, second_order=next_second_order),
+            "observation update",
+        )
         return (
             game_next_states,
-            AgentBeliefs(ego=next_ego, partner=next_partner, second_order=next_second_order),
+            updated_beliefs,
             agent_rewards,
             agent_actions,
             agent_observations,
@@ -440,10 +464,13 @@ class SignificationEnv:
         speaks, _ = self._speakers_and_listeners(state)
 
         utterances = jnp.where(speaks[:, None], actions.utterances, 0.0)
-        beliefs = AgentBeliefs(
-            ego=state.beliefs.ego,
-            partner=jnp.where(speaks[:, None], actions.speaker_partner_belief, state.beliefs.partner),
-            second_order=jnp.where(speaks[:, None], actions.speaker_second_order_belief, state.beliefs.second_order),
+        beliefs = _check_finite_beliefs(
+            AgentBeliefs(
+                ego=state.beliefs.ego,
+                partner=jnp.where(speaks[:, None], actions.speaker_partner_belief, state.beliefs.partner),
+                second_order=jnp.where(speaks[:, None], actions.speaker_second_order_belief, state.beliefs.second_order),
+            ),
+            "utterance stage",
         )
 
         next_state = state.replace(
@@ -468,10 +495,13 @@ class SignificationEnv:
         done = acted & (next_act_step >= state.counters.acts_per_episode)
 
         # Active listeners adopt their new (ego, partner, second_order) beliefs in their own rows.
-        post_comm_beliefs = jax.tree.map(
-            lambda new, old: jnp.where(listens[:, None], new, old),
-            actions.listener_beliefs,
-            state.beliefs,
+        post_comm_beliefs = _check_finite_beliefs(
+            jax.tree.map(
+                lambda new, old: jnp.where(listens[:, None], new, old),
+                actions.listener_beliefs,
+                state.beliefs,
+            ),
+            "belief stage",
         )
 
         def step_world(_):
@@ -531,7 +561,10 @@ class SignificationEnv:
 
         init_observations = self._sample_observations(obs_key, pairing, game_states, 0, 0)
         agent_game_types = pairing.game_types[pairing.agent_game]
-        beliefs = jax.vmap(self._agent_initial_beliefs)(agent_game_types, pairing.agent_role, init_observations)
+        beliefs = _check_finite_beliefs(
+            jax.vmap(self._agent_initial_beliefs)(agent_game_types, pairing.agent_role, init_observations),
+            "episode reset",
+        )
 
         return pairing, game_states, beliefs, route.acts_per_episode
 

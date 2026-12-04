@@ -1,9 +1,9 @@
 """The static communication model: a reference model that never learns.
 
 Implements ``agents.communication_model.CommunicationModel`` with no parameters. Every
-speaker emits the same fixed utterance, and every belief and estimate is handed back
-unchanged via ``StepActions.passthrough``, so communication never moves a belief; only the
-env's observation updates at each act do. ``update`` changes nothing.
+speaker emits the same fixed utterance, every listener keeps the belief it already has,
+and every b̄_o / b̿_e is passed through unchanged, so communication never moves a belief;
+only the env's observation updates at each act do. ``update`` changes nothing.
 """
 
 from __future__ import annotations

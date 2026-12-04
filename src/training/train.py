@@ -12,7 +12,8 @@ import jax.numpy as jnp
 
 from signification.env import SignificationEnv
 from training.config import ExperimentConfig
-from training.rollout import collect_rollout
+from training.rollout import collect_rollout, summarize_rollout
+from training.wandb_log import log_step
 
 
 def build_env(config: ExperimentConfig) -> SignificationEnv:
@@ -34,20 +35,24 @@ def make_train(config: ExperimentConfig):
         env_state, init_obs = env.reset(env_rng)
 
         def _update_step(carry, _):
-            model_state, env_state, last_obs, iteration = carry
+            model_state, env_state, last_obs, running_return, iteration = carry
             step_rng = jax.random.fold_in(loop_rng, iteration)
             rollout_rng, update_rng = jax.random.split(step_rng)
 
             env_state, last_obs, _rollout_rng, trajectory = collect_rollout(
                 model, model_state, env, env_state, last_obs, rollout_rng, config.rollout_length
             )
-            model_state, metrics = model.update(update_rng, model_state, trajectory)
+            running_return, env_metrics = summarize_rollout(trajectory, running_return)
+            model_state, model_metrics = model.update(update_rng, model_state, trajectory)
+            metrics = {**env_metrics, **model_metrics}
+            log_step(iteration, metrics)
 
-            carry = (model_state, env_state, last_obs, iteration + 1)
+            carry = (model_state, env_state, last_obs, running_return, iteration + 1)
             return carry, metrics
 
-        initial_carry = (model_state, env_state, init_obs, jnp.asarray(0, dtype=jnp.int32))
-        (model_state, env_state, _, _), metrics = jax.lax.scan(
+        init_return = jnp.zeros((env.num_agents,), dtype=jnp.float32)
+        initial_carry = (model_state, env_state, init_obs, init_return, jnp.asarray(0, dtype=jnp.int32))
+        (model_state, env_state, _, _, _), metrics = jax.lax.scan(
             _update_step,
             initial_carry,
             xs=None,

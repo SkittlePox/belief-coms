@@ -13,3 +13,4 @@ wheels/
 
 siggame_reference
 /.vscode/patina.json
+wandb/

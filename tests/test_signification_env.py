@@ -350,3 +350,65 @@ def test_episode_boundary_resets_the_per_episode_counters_and_sets_done(assemble
     assert int(state.counters.episode_idx) == 1
     assert int(state.counters.act_step) == 0
     assert int(state.counters.total_acts) == 2
+
+
+# --- Non-belief-safe listeners & tripwire exceptions -----------------------------------------
+
+
+def test_non_belief_safe_interior_listener_runs_cleanly(assembled):
+    """An unconstrained listener that overwrites beliefs with arbitrary positive simplex vectors
+    (un-ruling-out prior observations and placing mass on the terminal state) runs across
+    multiple acts and episode boundaries without restriction."""
+    env = _env(
+        assembled,
+        b_to_a_schedule_fn,
+        pairing_fn=fixed_pairing_fn(num_agents=4, acts_per_episode=2),
+        num_agents=4,
+    )
+    step = jax.jit(env.step)
+    state, _ = env.reset(jax.random.key(12))
+    arbitrary_interior = jnp.tile(jnp.array([0.1, 0.2, 0.3, 0.4]), (4, 1))
+    actions = StepActions(
+        utterances=jnp.zeros((4, 3)),
+        speaker_partner_belief=arbitrary_interior,
+        speaker_second_order_belief=arbitrary_interior,
+        listener_beliefs=AgentBeliefs(
+            ego=arbitrary_interior,
+            partner=arbitrary_interior,
+            second_order=arbitrary_interior,
+        ),
+    )
+    for t in range(8):
+        state, obs, rewards, _, _ = step(jax.random.key(200 + t), state, actions)
+        assert jnp.isfinite(rewards).all()
+        for b in obs.beliefs:
+            assert jnp.isfinite(b).all()
+
+
+def test_zero_support_belief_tripwire_raises_error(assembled):
+    """When a listener assigns exact 0.0 mass to the true state (triggering the 0/0 -> NaN
+    tripwire on the game's observation update), SignificationEnv.step raises an error both
+    eagerly and under jax.jit -- even on a single-act episode boundary."""
+    env = _env(
+        assembled,
+        b_to_a_schedule_fn,
+        pairing_fn=fixed_pairing_fn(num_agents=4, acts_per_episode=1),
+        num_agents=4,
+    )
+    state, obs = env.reset(jax.random.key(99))
+    after_utt, obs_bel, *_ = env.step(jax.random.key(100), state, StepActions.passthrough(obs, jnp.zeros((4, 3))))
+
+    # Put 100% mass on a wrong referent (0.0 on the true state) for every listener:
+    # when the presser does not guess right at random, the observation update hits 0/0 -> NaN.
+    wrong_ref = (int(after_utt.game_states[0]) + 1) % 3
+    zero_on_true = jnp.zeros((4, 4)).at[:, wrong_ref].set(1.0)
+    bad_actions = StepActions.passthrough(
+        obs_bel,
+        jnp.zeros((4, 3)),
+        listener_ego_belief=zero_on_true,
+        listener_partner_belief=zero_on_true,
+    )
+
+    for step_fn in (env.step, jax.jit(env.step)):
+        with pytest.raises((FloatingPointError, jax.errors.JaxRuntimeError), match="Non-finite belief tripwire"):
+            jax.block_until_ready(step_fn(jax.random.key(101), after_utt, bad_actions))
